@@ -83,8 +83,8 @@ Semua fitur penjaga dan welcome/goodbye nonaktif sampai admin grup mengaktifkann
 ## Instalasi
 
 ```bash
-git clone https://github.com/bulekecemen/WASTORE.git
-cd WASTORE
+git clone https://github.com/ownerakszyn/BOTWA-AKSZYN.git
+cd BOTWA-AKSZYN
 npm install
 cp .env.example .env
 ```
@@ -117,8 +117,8 @@ Pasang Termux dari F-Droid (bukan Play Store), lalu:
 ```bash
 pkg update && pkg upgrade
 pkg install nodejs git nano
-git clone https://github.com/bulekecemen/WASTORE.git
-cd WASTORE
+git clone https://github.com/ownerakszyn/BOTWA-AKSZYN.git
+cd BOTWA-AKSZYN
 npm install
 cp .env.example .env
 nano .env
