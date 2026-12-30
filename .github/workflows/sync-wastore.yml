@@ -1,0 +1,21 @@
+name: sync-wastore
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  sync:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Sinkronkan tree dari WASTORE
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/bulekecemen/WASTORE.git freebuff/94723f1ca8d0815daec37057
+          tree=$(git rev-parse FETCH_HEAD^{tree})
+          new=$(git -c user.name='ownerakszyn' -c user.email='ownerakszyn@users.noreply.github.com' commit-tree "$tree" -p HEAD -m "perbaikan: menu list berhalaman dan alur pembayaran manual jadibot")
+          git push origin "$new":refs/heads/main
