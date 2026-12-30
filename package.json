@@ -1,0 +1,23 @@
+{
+  "name": "akszynowner",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "akszyn MD bot with Baileys, Plugin system By Akszyn",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "check": "node scripts/check.js",
+    "smoke": "node scripts/smoke-test.js"
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "baileys": "^7.3.1",
+    "pino": "^9.14.0",
+    "qrcode-generator": "^2.0.4",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

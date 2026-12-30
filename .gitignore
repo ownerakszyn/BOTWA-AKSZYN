@@ -1,0 +1,10 @@
+node_modules/
+.env
+auth_info_baileys/
+auth_info_*/
+data/
+*.log
+.DS_Store
+
+sessions/
+logs/
