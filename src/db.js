@@ -276,6 +276,7 @@ const db = {
     if (!record) return null;
     Object.assign(record, patch, { updatedAt: Date.now() });
     scheduleSave();
+    persistIfCritical(patch);
     return record;
   },
 

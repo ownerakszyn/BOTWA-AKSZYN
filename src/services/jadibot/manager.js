@@ -890,6 +890,22 @@ export function createJadibotManager({
     return { ok: true, record };
   }
 
+  // Nomor bot sudah tertaut bila socket siap atau folder sesi/arsipnya ada.
+  function hasLinkedSession(keyOrNumber) {
+    const digits = String(keyOrNumber || '').replace(/\D/g, '');
+    if (!digits) return false;
+    const record = db.getJbInstance(digits) || db.findJbInstanceByNumber(digits);
+    const key = record?.key || digits;
+    if (sockets.get(key)?.ready) return true;
+    const sessionKey = record?.number || key;
+    return (
+      store.hasSession(sessionKey) ||
+      store.hasArchive(sessionKey) ||
+      store.hasSession(key) ||
+      store.hasArchive(key)
+    );
+  }
+
   function purgeSessions(at = now()) {
     try {
       return store.purgeExpired(at);
@@ -1042,7 +1058,11 @@ export function createJadibotManager({
       const text = getText(message);
       // Tombol/list menu instance tidak berisi teks; tetap teruskan ke handler.
       const interaction = extractInteraction(message);
-      const isMenuChoice = Boolean(interaction?.id?.startsWith('inst:'));
+      const isMenuChoice = Boolean(
+        interaction?.id?.startsWith('inst:') ||
+        interaction?.id?.startsWith('menu:') ||
+        interaction?.id?.startsWith('admin:')
+      );
       if (!text && !isMenuChoice) return;
       // Pesan fromMe dari akun bot: teruskan ke handler dengan flag isOwnerDevice,
       // tetapi abaikan pesan yang bukan perintah agar balasan bot tidak memicu loop.
@@ -1115,6 +1135,7 @@ export function createJadibotManager({
     handleInstanceMessage,
     closeAll,
     purgeSessions,
+    hasLinkedSession,
     getInstance: (key) => sockets.get(String(key || '').replace(/\D/g, '')) || null
   };
 }

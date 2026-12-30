@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from '../../config.js';
-import db from '../db.js';
-import { formatRupiah, footerText, truncate, userJidOf } from '../helpers.js';
+import db, { flushDatabase } from '../db.js';
+import { formatRupiah, footerText, sendButtons, truncate, userJidOf } from '../helpers.js';
 import { clearSession, getSession, setSession, updateSession } from '../state.js';
 import { createJadibotManager, keyFromJid } from '../services/jadibot/manager.js';
 import { renderQrPng } from '../services/qrImage.js';
@@ -305,7 +305,17 @@ async function startInputQr(ctx, planId = '') {
   );
 }
 
+function isActiveRecord(record, at = Date.now()) {
+  return Boolean(record && ['ACTIVE', 'TRIAL'].includes(record.status) && Number(record.expiresAt || 0) > at);
+}
+
 async function sendPreLinkPlanPicker(ctx, number, mode, manager) {
+  // Paket sudah aktif tetapi nomor belum tertaut (mis. bayar dulu baru tautkan):
+  // langsung mulai pairing/QR dengan paket aktif, jangan minta pilih paket lagi.
+  const existing = db.getJbInstance(normalizeJbNumber(number)) || db.findJbInstanceByNumber(number);
+  if (isActiveRecord(existing) && !manager?.hasLinkedSession?.(number)) {
+    return handleGo(ctx, mode, '', number);
+  }
   const trialEligible = manager?.trialEligibleFor ? manager.trialEligibleFor(userJidOf(ctx), number) : false;
   const rows = [];
   if (trialEligible) {
@@ -357,21 +367,22 @@ async function handleGo(ctx, mode, planChoice, rawNumber) {
     await ctx.sendText('❌ Nomor bot tidak valid. Gunakan format 628xxxxxxxx tanpa + atau spasi. Ketuk paket di menu *jadibot* untuk mencoba lagi.');
     return true;
   }
-  const planId = normalizePlanChoice(planChoice);
-  if (!planId) {
-    await ctx.sendText('❌ Paket tidak tersedia. Buka menu *jadibot* untuk memilih ulang.');
-    return true;
-  }
   const existing = db.getJbInstance(target) || db.findJbInstanceByNumber(target);
   const existingOwner = keyFromJid(existing?.ownerJid) || String(existing?.ownerNumber || '');
   if (existingOwner && existingOwner !== keyFromJid(userJidOf(ctx))) {
     await ctx.sendText('❌ Nomor bot ini milik akun lain.');
     return true;
   }
-  const stillActive =
-    existing && ['ACTIVE', 'TRIAL'].includes(existing.status) && Number(existing.expiresAt || 0) > Date.now();
-  if (stillActive) {
+  const stillActive = isActiveRecord(existing);
+  if (stillActive && manager.hasLinkedSession?.(target)) {
     await ctx.sendText(`ℹ️ Bot *${target}* masih aktif. Perpanjang paket lewat menu *jadibot*.`);
+    return true;
+  }
+  // Aktif tetapi belum tertaut: pakai paket yang sudah aktif untuk menautkan nomor.
+  let planId = normalizePlanChoice(planChoice);
+  if (!planId && stillActive) planId = normalizePlanChoice(existing?.plan) || 'mingguan';
+  if (!planId) {
+    await ctx.sendText('❌ Paket tidak tersedia. Buka menu *jadibot* untuk memilih ulang.');
     return true;
   }
   if (existing && manager.resendChoicePrompt && (await manager.resendChoicePrompt(target))) {
@@ -393,10 +404,11 @@ async function handleGo(ctx, mode, planChoice, rawNumber) {
     return true;
   }
   const planName = planId === 'trial' ? `Trial Gratis ${config.jadibot.trialHours} jam` : findJbPlan(planId)?.nama || planId;
+  const activeNote = stillActive ? `Paket *${planName}* sudah aktif. ` : `Paket: *${planName}*. `;
   await ctx.sendText(
     mode === 'qr'
-      ? `📱 Paket: *${planName}*. QR untuk nomor *${target}* sedang dibuat dan dikirim di chat ini. Scan lewat WhatsApp → Perangkat Tertaut.`
-      : `⏳ Paket: *${planName}*. Menyiapkan kode pairing untuk nomor *${target}*...`
+      ? `📱 ${activeNote}QR untuk nomor *${target}* sedang dibuat dan dikirim di chat ini. Scan lewat WhatsApp → Perangkat Tertaut.`
+      : `⏳ ${activeNote}Menyiapkan kode pairing untuk nomor *${target}*...`
   );
   return true;
 }
@@ -450,10 +462,14 @@ async function handleBuy(ctx, planId, method, botNumber) {
     return;
   }
   setSession(manualKey(userJidOf(ctx)), { orderId: order.id }, 24 * 60 * 60 * 1000);
+  const linked = manager.hasLinkedSession ? manager.hasLinkedSession(target) : true;
   await ctx.sendText(
     `🧾 *Order Manual ${order.id}*\nPaket: *${order.paket}* • ${formatRupiah(order.harga)}\nNomor bot: *${order.number}*\n\n` +
       `${config.jadibot.manualInstructions}\n\n` +
-      'Setelah bukti dikirim, owner akan mengonfirmasi. Ketik *batal* untuk membatalkan.'
+      'Setelah bukti dikirim, owner akan mengonfirmasi. Ketik *batal* untuk membatalkan.' +
+      (linked
+        ? ''
+        : '\n\nℹ️ Nomor bot belum tertaut. Setelah pembayaran dikonfirmasi, buka menu *jadibot* → Pairing Code/QR untuk menautkan nomor ini.')
   );
 }
 
@@ -481,6 +497,9 @@ async function sendOwnersProof(ctx, order, { buffer, type, mimetype, ext, captio
     type === 'image'
       ? { image: buffer, caption }
       : { document: buffer, mimetype: mimetype || 'application/pdf', fileName: `bukti-${order.id}.${ext}`, caption };
+  const buttonBody =
+    `🧾 Order manual *${order.id}* menunggu konfirmasi.\n` +
+    `Nomor bot: ${order.number}\nPaket: ${order.paket} (${formatRupiah(order.harga)})`;
   for (const number of config.owner.numbers || []) {
     const jid = `${number}@s.whatsapp.net`;
     try {
@@ -492,6 +511,28 @@ async function sendOwnersProof(ctx, order, { buffer, type, mimetype, ext, captio
       } catch {
         // Abaikan.
       }
+    }
+    // Tombol cepat untuk owner; perintah teks !jadibotconfirm tetap berlaku.
+    try {
+      if (ctx.sock?.sendMessage) {
+        await sendButtons(
+          ctx.sock,
+          jid,
+          {
+            title: '💳 Konfirmasi Pembayaran',
+            body: buttonBody,
+            footer: footerText(),
+            buttons: [
+              { id: `jb:confirm:${order.id}`, text: '✅ Konfirmasi' },
+              { id: `jb:reject:${order.id}`, text: '❌ Tolak' }
+            ]
+          },
+          undefined,
+          { antiban: false }
+        );
+      }
+    } catch {
+      // Caption bukti sudah memuat perintah teks konfirmasi.
     }
   }
 }
@@ -555,6 +596,7 @@ async function handleManualProof(ctx, order, prefix) {
     proofAt: Date.now(),
     bukti: type
   });
+  flushDatabase();
   await ctx.sendText(`✅ Bukti untuk order *${order.id}* diterima. Menunggu konfirmasi owner.`);
   const caption =
     `💳 *Bukti pembayaran jadibot*\nOrder: *${order.id}*\nNomor bot: ${order.number}\n` +
@@ -651,8 +693,8 @@ async function handleOwnerCommand(ctx, cmd, rest, prefix) {
   }
 
   if (cmd === 'jadibotconfirm' || cmd === 'jadibotreject') {
-    const parts = rest.split(/\s+/);
-    const orderId = parts[0];
+    const parts = rest.split(/\s+/).filter(Boolean);
+    const orderId = String(parts[0] || '').trim();
     if (!orderId) {
       await ctx.sendText(`Gunakan: *${prefix}${cmd} <id_order>*`);
       return true;
@@ -936,11 +978,19 @@ async function handleInteraction(ctx, id) {
       return true;
     }
     const orderId = parts.slice(2).join(':');
+    if (!orderId) {
+      await ctx.sendText('❌ Order tidak ditemukan.');
+      return true;
+    }
     const result =
       parts[1] === 'confirm'
         ? await confirmManualOrder(orderId, { manager, by: ctx.senderNumber || '' })
         : await rejectManualOrder(orderId, { manager, by: ctx.senderNumber || '' });
-    await ctx.sendText(result.ok ? `✅ Order *${orderId}* diproses.` : `❌ ${result.error}`);
+    await ctx.sendText(
+      result.ok
+        ? `✅ Order *${orderId}* ${parts[1] === 'confirm' ? 'dikonfirmasi dan diaktifkan' : 'ditolak'}.`
+        : `❌ ${result.error}`
+    );
     return true;
   }
   return false;
@@ -1038,7 +1088,7 @@ export default {
         const number = isValidJbNumber(raw);
         const chosenPlan = normalizePlanChoice(input.planId);
         if (!chosenPlan) {
-          // Daftar pilihan dikirim dulu; pairing dimulai setelah user memilih paket.
+          // Daftar pilihan dikirim dulu; nomor yang sudah berbayar langsung ditautkan.
           await sendPreLinkPlanPicker(ctx, number, 'pairing', manager);
           return true;
         }
@@ -1067,7 +1117,7 @@ export default {
         const number = isValidJbNumber(raw);
         const chosenPlan = normalizePlanChoice(input.planId);
         if (!chosenPlan) {
-          // Daftar pilihan dikirim dulu; QR dimulai setelah user memilih paket.
+          // Daftar pilihan dikirim dulu; nomor yang sudah berbayar langsung ditautkan.
           await sendPreLinkPlanPicker(ctx, number, 'qr', manager);
           return true;
         }

@@ -306,7 +306,9 @@ export default {
         pending?.status === 'refunded_manual' ||
         db.listCreditMutations().some((item) => item.type === 'refund' && item.refId === refId);
       if (alreadyRefunded) {
-        await ctx.sendText(`Refund untuk *${refId}* sudah dicatat sebelumnya.`);
+        await ctx.sendText(
+          `ℹ️ Refund manual untuk *${refId}* sudah dicatat sebelumnya${pending?.refundNote ? ` (catatan: ${pending.refundNote})` : ''}. Tidak dicatat ulang.`
+        );
         return true;
       }
       const amount = Number(record.paidCredit ?? record.credited ?? record.price ?? record.amount ?? 0);

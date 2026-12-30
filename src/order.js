@@ -185,8 +185,9 @@ export function purchaseCheckReason(check) {
 export async function refreshDetail(client, order) {
   try {
     const req = getRequirements(order.row);
+    // Minta harga satuan (quantity 1) agar estimateTotal mengalikan qty sekali saja.
     const response = await client.itemDetail(order.row.id, {
-      quantity: order.quantity,
+      quantity: 1,
       ...(req.openDenom && order.providerQty ? { providerQty: order.providerQty } : {})
     });
     const data = unwrapData(response);

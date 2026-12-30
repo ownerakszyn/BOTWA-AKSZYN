@@ -25,6 +25,7 @@ import {
   instanceGatewayStatus
 } from './payment.js';
 import { createKeyAttemptLimiter, gatewayStatusDetail, keyGuideText } from './gatewayCommands.js';
+import { buildMenuText, buildMenuItems, paginateMenuItems, buildFeatureListSections, commandGuide } from '../../plugins/menu.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
@@ -193,71 +194,66 @@ export function instanceMenuText(record, now = Date.now(), info = {}) {
   const active = store.isStoreActive(record, now);
   const left = Math.max(0, Number(record.expiresAt || 0) - now);
   const days = Math.ceil(left / 86_400_000);
-  const ownerNumber = config.owner.numbers[0] || '';
-  const ownerLabel = ownerNumber ? `${ownerNumber.slice(0, 4)}••••${ownerNumber.slice(-3)}` : '-';
-  const owner = Boolean(info.owner);
-  const pushName = truncate(info.pushName || 'Pengguna', 30);
-  const senderNumber = info.senderNumber || '-';
-  const isGroup = Boolean(info.isGroup);
-  const groupName = truncate(info.groupName || '', 20);
-  const fitur = PUBLIC_COMMANDS.size + GATEWAY_COMMANDS.size + (owner ? OWNER_COMMANDS.size : 0);
-  const chatLabel = isGroup ? `👥 Grup${groupName ? ` — ${groupName}` : ''}` : '👤 Privat';
-  return [
-    `*╭─〔 🛍️ ${String(config.bot.name).toUpperCase()} 〕*`,
-    '┃',
-    '┃ *╭─ 乂 B O T  I N F O*',
-    `┃ └ ◦ Nama : ${config.bot.name}`,
-    `┃ └ ◦ Mode : 🔓 ${config.bot.mode}`,
-    `┃ └ ◦ Uptime : ${formatUptime(process.uptime())}`,
-    `┃ └ ◦ Fitur : ${fitur}`,
-    `┃ └ ◦ Prefix : ${prefix}`,
-    `┃ └ ◦ Owner : ${ownerLabel}`,
-    '┃',
-    '┃ *╭─ 乂 U S E R  I N F O*',
-    `┃ └ ◦ Nama : ${pushName}`,
-    `┃ └ ◦ Status Owner : ${owner ? '✅' : '❌'}`,
-    `┃ └ ◦ Nomor : ${senderNumber}`,
-    `┃ └ ◦ Chat : ${chatLabel}`,
-    '┃',
-    '┃ *╭─ 乂 B O T  I N S T A N C E*',
-    `┃ └ ◦ Nomor Bot : ${record.number || record.key}`,
-    `┃ └ ◦ Status : ${record.status} • sisa ${days} hari`,
-    `┃ └ ◦ Store add-on : ${active ? '✅ aktif' : '❌ nonaktif'}`,
-    `┃ └ ◦ Masa aktif : ${formatDate(record.expiresAt)} WIB`,
-    '┃',
-    '┃ *╭─ 乂 P E R I N T A H*',
-    `┃ ◦ Perintah toko: ${prefix}store, ${prefix}checkout <id> [jumlah], ${prefix}stok`,
-    `┃ ◦ Perintah pemilik: ${prefix}tambahproduk, ${prefix}editproduk, ${prefix}hapusproduk, ${prefix}setkategori, ${prefix}setgambar, ${prefix}daftarproduk, ${prefix}orderlist, ${prefix}orderdone, ${prefix}orderbatal, ${prefix}jadibotkey`,
-    `┃ ◦ Perintah info: ${prefix}bantuan`,
-    '┃',
-    `*╰─〔 ${prefix}menu • ${config.bot.name} 〕*`
-  ].join('\n');
+  return buildMenuText({
+    owner: Boolean(info.owner),
+    isGroup: Boolean(info.isGroup),
+    groupName: truncate(info.groupName || '', 20),
+    pushName: info.pushName || '',
+    senderNumber: info.senderNumber || '-',
+    prefix,
+    page: Number(info.page) || 0,
+    totalPages: Number(info.totalPages) || 1,
+    instance: {
+      number: record.number || record.key,
+      status: record.status,
+      days,
+      active,
+      expiresAt: formatDate(record.expiresAt),
+      fitur: PUBLIC_COMMANDS.size + GATEWAY_COMMANDS.size + (info.owner ? OWNER_COMMANDS.size : 0)
+    }
+  });
+}
+
+// Baris menu instance = baris toko bot ini + semua baris menu bot utama (ikut otomatis).
+function buildInstanceMenuRows({ owner }) {
+  const items = [
+    { section: 'Bot Ini', id: 'inst:store', title: '🛒 Katalog Toko', description: 'Lihat produk, harga, dan stok' },
+    { section: 'Bot Ini', id: 'inst:stok', title: '📊 Stok', description: 'Ringkasan stok produk' },
+    { section: 'Bot Ini', id: 'inst:help', title: '❓ Bantuan', description: 'Panduan perintah bot ini' }
+  ];
+  if (owner) {
+    items.push(
+      { section: 'Bot Ini', id: 'inst:daftarproduk', title: '📦 Daftar Produk', description: 'Daftar produk dan gambar' },
+      { section: 'Bot Ini', id: 'inst:orderlist', title: '🧾 Order Toko', description: 'Daftar order masuk' },
+      { section: 'Bot Ini', id: 'inst:key', title: '🔐 Gateway', description: 'Atur API key payment gateway' }
+    );
+  }
+  for (const item of buildMenuItems({ owner })) items.push(item);
+  return items;
+}
+
+export function instanceMenuSections({ owner = false, page = 0 } = {}) {
+  return paginateMenuItems(buildInstanceMenuRows({ owner }), page, {
+    perPage: 8,
+    pageId: (n) => `inst:menu:${n}`
+  });
 }
 
 // Kirim menu instance dengan tampilan yang sama seperti bot utama: kartu teks,
-// gambar header menu, dan tombol daftar (list single select).
-function sendInstanceMenu({ record, message, reply, sendList, now, owner }) {
+// gambar header menu, dan list single select berhalaman.
+function sendInstanceMenu({ record, message, reply, sendList, now, owner, page = 0 }) {
   const isGroup = String(message?.key?.remoteJid || '').endsWith('@g.us');
   const senderNumber = digitsOf(message?.key?.participant || message?.key?.remoteJid || '');
+  const menu = instanceMenuSections({ owner, page });
   const body = instanceMenuText(record, now, {
     owner,
     isGroup,
     pushName: message?.pushName || '',
-    senderNumber
+    senderNumber,
+    page: menu.page,
+    totalPages: menu.totalPages
   });
   const image = loadMenuImage();
-  const rows = [
-    { id: 'inst:store', title: 'Katalog Toko', description: 'Lihat produk, harga, dan stok' },
-    { id: 'inst:stok', title: 'Stok', description: 'Ringkasan stok produk' },
-    { id: 'inst:help', title: 'Bantuan', description: 'Panduan perintah bot ini' }
-  ];
-  if (owner) {
-    rows.push(
-      { id: 'inst:daftarproduk', title: 'Daftar Produk', description: 'Daftar produk dan gambar' },
-      { id: 'inst:orderlist', title: 'Order Toko', description: 'Daftar order masuk' },
-      { id: 'inst:key', title: 'Gateway', description: 'Atur API key payment gateway' }
-    );
-  }
   if (typeof sendList === 'function') {
     return sendList({
       image,
@@ -265,11 +261,46 @@ function sendInstanceMenu({ record, message, reply, sendList, now, owner }) {
       body,
       footer: footerText(),
       buttonText: config.menu?.buttonText || 'Buka Menu',
-      sections: [{ title: 'Menu Bot', rows }]
+      sections: menu.sections
     });
   }
-  if (image) return reply({ image, caption: body });
-  return reply(body);
+  // Fallback teks: tetap memuat kata "Perintah" agar tes lama tetap valid.
+  const lines = menu.sections.flatMap((section) =>
+    section.rows.map((row) => `• ${row.title} — ${row.description}`)
+  );
+  const fallback = `${body}\n\n*Daftar Perintah/Menu:*\n${lines.join('\n')}`;
+  if (image) return reply({ image, caption: fallback });
+  return reply(fallback);
+}
+
+async function sendInstanceFeatureList({ groupKey, page = 0, owner = false, reply, sendList }) {
+  const result = buildFeatureListSections(groupKey, {
+    owner,
+    page,
+    pageId: (n) => `inst:fl:${groupKey}:${n}`,
+    cmdId: (cmd) => `inst:cmd:${cmd}`,
+    backId: 'inst:menu'
+  });
+  if (!result.group) return false;
+  const rows = result.sections.flatMap((section) => section.rows);
+  const body = `${result.group.title}\n${result.group.description}\n\nHalaman ${result.page + 1}/${result.totalPages}. Pilih fitur untuk lihat cara pakai.`;
+  if (typeof sendList === 'function') {
+    await sendList({
+      title: truncate(`${result.group.title} — ${config.bot.name}`, 60),
+      body,
+      footer: footerText(),
+      buttonText: 'Pilih Fitur',
+      sections: [{ title: truncate(result.group.title, 24), rows }]
+    });
+    return true;
+  }
+  reply(
+    `${body}\n\n${rows
+      .filter((row) => row.id.startsWith('inst:cmd:'))
+      .map((row) => `• ${row.title} — ${row.description}`)
+      .join('\n')}`
+  );
+  return true;
 }
 
 // Pilihan tombol/list menu instance dipetakan ke perintah bot instance.
@@ -350,11 +381,64 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
   const isOwner = Boolean(isOwnerDevice) || (Boolean(ownerDigits) && senderDigits === ownerDigits);
 
   const interaction = extractInteraction(message);
-  const choice = interaction?.id?.startsWith('inst:') ? interaction.id.slice(5).toLowerCase() : '';
-  if (choice) {
+  const interactionId = interaction?.id || '';
+  // Baris menu bot utama yang ikut tampil di menu instance.
+  if (interactionId.startsWith('menu:') || interactionId.startsWith('admin:')) {
+    const id = interactionId;
+    const clickCommand = (target) =>
+      handleInstanceCommand({
+        record,
+        message: { key: message.key, pushName: message.pushName, message: { conversation: `${prefix}${target}` } },
+        reply,
+        sendList,
+        now,
+        isOwnerDevice,
+        ...args
+      });
+    if (id === 'menu:catalog') return clickCommand('store');
+    if (id === 'menu:help') return clickCommand('bantuan');
+    if (id.startsWith('menu:page:')) {
+      const page = Number(id.split(':')[2]) || 0;
+      return Promise.resolve(sendInstanceMenu({ record, message, reply, sendList, now, owner: isOwner, page })).then(() => true);
+    }
+    if (id === 'menu:grouphelp') return sendInstanceFeatureList({ groupKey: 'group', owner: isOwner, reply, sendList });
+    if (id === 'menu:ownerhelp') return sendInstanceFeatureList({ groupKey: 'owner', owner: isOwner, reply, sendList });
+    if (id.startsWith('menu:features:')) {
+      const [, , key, page] = id.split(':');
+      return sendInstanceFeatureList({ groupKey: key, page: Number(page) || 0, owner: isOwner, reply, sendList });
+    }
+    if (id.startsWith('menu:cmd:')) {
+      const cmd = id.slice('menu:cmd:'.length);
+      reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini dijalankan di chat bot utama.`);
+      return true;
+    }
+    if (id === 'admin:open') {
+      reply('🛠️ Panel admin ada di bot utama. Buka *!admin* di chat bot utama.');
+      return true;
+    }
+    reply(
+      `ℹ️ Fitur ini ada di bot utama. Ketuk *menu* yang sama di chat bot utama untuk memakainya.`
+    );
+    return true;
+  }
+  if (interactionId.startsWith('inst:')) {
+    const choice = interactionId.slice(5).toLowerCase();
     if (choice === 'menu') {
       // Kembalikan promise agar error kirim tertangkap pemanggil (manager).
       return Promise.resolve(sendInstanceMenu({ record, message, reply, sendList, now, owner: isOwner })).then(() => true);
+    }
+    if (choice.startsWith('menu:')) {
+      const page = Number(choice.split(':')[1]) || 0;
+      return Promise.resolve(sendInstanceMenu({ record, message, reply, sendList, now, owner: isOwner, page })).then(() => true);
+    }
+    if (choice.startsWith('fl:')) {
+      const [, key, page] = choice.split(':');
+      return sendInstanceFeatureList({ groupKey: key, page: Number(page) || 0, owner: isOwner, reply, sendList });
+    }
+    if (choice.startsWith('cmd:')) {
+      const cmd = choice.slice(4);
+      reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini dijalankan di chat bot utama.`);
+      return true;
     }
     const target = MENU_CHOICE_COMMANDS[choice];
     if (!target) return false;

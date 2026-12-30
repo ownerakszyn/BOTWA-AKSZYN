@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import config from '../../../config.js';
 
@@ -95,10 +96,39 @@ export function isValidGatewayKey(value = '') {
   return key.length >= 8 && key.length <= 200 && /^[\x21-\x7e]+$/.test(key);
 }
 
+function isPrivateHost(host = '') {
+  const version = net.isIP(host);
+  if (version === 4) {
+    const [a, b] = host.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (version === 6) {
+    const value = host.toLowerCase();
+    if (value === '::' || value === '::1') return true;
+    if (value.startsWith('fc') || value.startsWith('fd') || value.startsWith('fe80')) return true;
+    if (value.startsWith('::ffff:')) return isPrivateHost(value.slice(7));
+    return false;
+  }
+  return false;
+}
+
+// Hanya https ke host publik: menolak http polos, localhost, dan IP internal (SSRF).
 export function isValidBaseUrl(value = '') {
   try {
-    const url = new URL(String(value || ''));
-    return url.protocol === 'https:' || url.protocol === 'http:';
+    const url = new URL(String(value || '').trim());
+    if (url.protocol !== 'https:') return false;
+    if (url.username || url.password) return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!host) return false;
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+      return false;
+    }
+    return !isPrivateHost(host);
   } catch {
     return false;
   }

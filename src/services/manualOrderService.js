@@ -26,7 +26,6 @@ import { getSession, updateSession, clearSession } from '../state.js';
  * - proses order setelah owner setuju (jika deductAfterApproval=true).
  */
 
-const proofMessages = new Map();
 const lower = (value) => String(value ?? '').toLowerCase();
 
 function ownerJids() {
@@ -160,8 +159,6 @@ export async function submitProof(ctx, order, message, caption = '') {
     proofMessageKey: message?.key || null,
     proofAt: Date.now()
   });
-  if (message) proofMessages.set(refId, message);
-
   updateSession(key, { step: 'manual_waiting_approval', proofMessageKey: message?.key || null }, manualTtl());
 
   await ctx.sendText(
@@ -456,6 +453,7 @@ export async function rejectManualOrder(ctx, refId) {
 export async function cancelManualOrder(jid, refId) {
   const record = db.getManualOrder(refId);
   if (!record) return;
+  if (jid && String(record.jid) !== String(jid)) return;
   if (record.status === 'waiting_payment') {
     db.updateManualOrder(refId, { status: 'canceled', approvalStatus: 'canceled' });
   }

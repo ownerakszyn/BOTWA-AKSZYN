@@ -613,7 +613,7 @@ export async function pollPendingPayments({
   try {
     const now = Date.now();
     for (const record of db.listPendingPurchases()) {
-      if (record.status !== 'pending' && record.status !== 'cancel_requested') continue;
+      if (!['pending', 'cancel_requested', 'paid'].includes(record.status)) continue;
       if (!force && now < Number(record.nextPollAt || 0)) continue;
       await processPendingRecord(record, { api, sock, logger });
     }
@@ -625,6 +625,13 @@ export async function pollPendingPayments({
 async function processPendingRecord(record, { api, sock, logger }) {
   const now = Date.now();
   const userCtx = buildUserCtx({ api, sock, logger, jid: record.jid });
+
+  // Sudah lunas tetapi pemrosesan order tertunda: coba lanjutkan lagi tanpa polling invoice
+  // dan tanpa menganggapnya kedaluwarsa.
+  if (record.status === 'paid') {
+    await handlePaid(record, { price: record.price, amount: record.amount, status: 'paid' }, { api, sock, logger });
+    return;
+  }
 
   if (record.expiresAt && now > Number(record.expiresAt)) {
     await expirePendingRecord(record, { api, sock, logger, userCtx });
@@ -733,7 +740,11 @@ export async function handlePaid(record, data, { api, sock, logger }) {
     amount: data.amount ?? record.amount,
     price: data.price ?? record.price
   });
-  db.updatePendingPurchase(record.topupRefId, { status: 'paid', paidAt: Date.now(), price: data.price ?? record.price });
+  db.updatePendingPurchase(record.topupRefId, {
+    status: 'paid',
+    paidAt: record.paidAt || Date.now(),
+    price: data.price ?? record.price
+  });
 
   // Bandingkan nominal bersih dari gateway dengan tagihan yang diminta.
   const expectedNeed = Number(record.need ?? record.orderPrice ?? 0);
@@ -751,7 +762,39 @@ export async function handlePaid(record, data, { api, sock, logger }) {
   try {
     await resumeOrderAfterPaid(record, data, { api, sock, logger });
   } catch (error) {
-    logger?.error?.({ error: error.message, refId: record.topupRefId }, 'Gagal lanjutkan order setelah bayar');
+    const attempts = Number(record.paidAttempts || 0) + 1;
+    const maxAttempts = 5;
+    logger?.error?.(
+      { error: error.message, refId: record.topupRefId, attempts },
+      'Gagal lanjutkan order setelah bayar'
+    );
+    if (attempts >= maxAttempts) {
+      // Sudah dicoba beberapa kali: catat sebagai dana menggantung agar owner bisa rekonsiliasi.
+      db.updatePendingPurchase(record.topupRefId, {
+        status: 'paid_order_failed',
+        error: String(error?.code || 'PAID_PROCESS_FAILED'),
+        errorMessage: String(error?.message || '').slice(0, 200),
+        paidCredit: Number(data.price ?? record.price ?? 0),
+        paidAttempts: attempts,
+        orderRefId: record.orderRefId || null,
+        failedAt: Date.now(),
+        creditExpiresAt: Date.now() + CREDIT_TTL_MS
+      });
+      notifyOwners(
+        api,
+        sock,
+        logger,
+        `⚠️ Pembayaran ${record.topupRefId} lunas tetapi gagal diproses setelah ${attempts} percobaan untuk ${record.jid}.`
+      );
+    } else {
+      // Biarkan poller mencoba lagi (status paid tidak dianggap kedaluwarsa).
+      db.updatePendingPurchase(record.topupRefId, {
+        status: 'paid',
+        paidAttempts: attempts,
+        lastError: String(error?.code || error?.message || 'PAID_PROCESS_FAILED').slice(0, 200),
+        nextPollAt: Date.now() + Math.max(25, config.payment.pollIntervalMs)
+      });
+    }
   }
 }
 
@@ -853,7 +896,21 @@ async function resumeOrderAfterPaid(record, topupData, { api, sock, logger }) {
       result = submitted.result;
     }
     db.updatePendingPurchase(record.topupRefId, { status: 'completed', orderRefId: order.refId });
-    await notifyOrderSuccess(userCtx, order, result);
+    try {
+      await notifyOrderSuccess(userCtx, order, result);
+    } catch (error) {
+      // Order sudah dibuat di gateway; gagal kirim WhatsApp tidak boleh mengubahnya jadi gagal.
+      logger?.warn?.(
+        { error: error.message, refId: record.topupRefId, orderRefId: order.refId },
+        'Order dibuat tetapi pesan sukses gagal dikirim'
+      );
+      notifyOwners(
+        api,
+        sock,
+        logger,
+        `⚠️ Order ${order.refId} untuk ${record.jid} sudah dibuat, tetapi pesan sukses gagal dikirim ke user.`
+      );
+    }
     db.deletePendingPurchase(record.topupRefId);
     clearSession(key);
   } catch (error) {
@@ -888,7 +945,21 @@ async function resumeOrderAfterPaid(record, topupData, { api, sock, logger }) {
     if (['TIMEOUT', 'NETWORK_ERROR', 'HTTP_5XX', 'INTERNAL_SERVER_ERROR'].includes(code)) {
       const existing = await tryFetchTransaction(api, order.refId);
       if (existing) {
-        await notifyOrderSuccess(userCtx, order, existing);
+        db.updatePendingPurchase(record.topupRefId, { status: 'completed', orderRefId: order.refId });
+        try {
+          await notifyOrderSuccess(userCtx, order, existing);
+        } catch (error) {
+          logger?.warn?.(
+            { error: error.message, refId: record.topupRefId, orderRefId: order.refId },
+            'Order sudah ada tetapi pesan sukses gagal dikirim'
+          );
+          notifyOwners(
+            api,
+            sock,
+            logger,
+            `⚠️ Order ${order.refId} untuk ${record.jid} sudah ada, tetapi pesan sukses gagal dikirim ke user.`
+          );
+        }
         db.deletePendingPurchase(record.topupRefId);
         clearSession(key);
         return;
@@ -1098,7 +1169,7 @@ export async function checkPaymentByRef(ctx, refId) {
   const data = unwrapData(response);
   const status = lower(data.status || 'pending');
 
-  if (record && record.status === 'pending' && TERMINAL_PAID.has(status)) {
+  if (record && ['pending', 'paid'].includes(record.status) && TERMINAL_PAID.has(status)) {
     await handlePaid(record, data, { api: ctx.api, sock: ctx.sock, logger: ctx.logger });
     return { response, data, status, resumed: true };
   }

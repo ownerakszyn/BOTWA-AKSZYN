@@ -38,7 +38,7 @@ const {
   popularRank
 } = await import('../src/services/catalogGroups.js');
 const { SekaliPayBalanceGateway, handleWebhook } = await import('../src/services/paymentGateway.js');
-const { buildMenuSections, buildMenuText, groupMenuText, ownerMenuText, maskOwnerNumber } = await import('../src/plugins/menu.js');
+const { buildMenuSections, buildMenuText, groupMenuText, ownerMenuText, maskOwnerNumber, menuPageCount, buildMenuItems, buildFeatureListSections, commandGuide } = await import('../src/plugins/menu.js');
 const { buildOwnerCard } = await import('../src/plugins/owner.js');
 const { getQuotedMedia } = await import('../src/plugins/rvo.js');
 const { rememberViewOnce, getViewOnce, findViewOnce, clearViewOnceCache, isViewOnceContent } = await import('../src/services/viewOnceStore.js');
@@ -1936,22 +1936,31 @@ await test('popular game ordering and duplicate names are merged', () => {
 });
 
 await test('menu sections use premium layout and owner admin row', () => {
-  const normal = buildMenuSections();
-  assert.deepEqual(normal.map((section) => section.title), ['Belanja', 'Pembayaran', 'Bantuan']);
-  const normalRows = normal.flatMap((section) => section.rows);
-  assert.deepEqual(
-    normalRows.map((row) => row.id),
-    ['menu:catalog', 'menu:favorites', 'menu:history', 'menu:topup', 'menu:help', 'menu:grouphelp']
-  );
-  assert.ok(normalRows.some((row) => row.id === 'menu:grouphelp'), 'menu fitur tampil di chat pribadi');
+  const pageOne = buildMenuSections({ page: 0 });
+  assert.deepEqual(pageOne.map((section) => section.title), ['Belanja', 'Pembayaran', 'Fitur']);
+  const collect = (opts) => {
+    const pages = menuPageCount({ owner: Boolean(opts.owner) });
+    const all = [];
+    for (let p = 0; p < pages; p += 1) {
+      const sections = buildMenuSections({ ...opts, page: p });
+      const rows = sections.flatMap((section) => section.rows);
+      assert.ok(rows.length <= 10, 'baris menu maksimal 10 per halaman');
+      all.push(...rows);
+    }
+    return all;
+  };
+  const normalRows = collect({});
+  for (const id of ['menu:catalog', 'menu:favorites', 'menu:history', 'menu:topup', 'menu:help', 'menu:grouphelp', 'menu:features:tools:0', 'menu:features:media:0', 'menu:features:fun:0', 'menu:features:donate:0', 'menu:features:jadibot:0', 'menu:features:channel:0']) {
+    assert.ok(normalRows.some((row) => row.id === id), `baris ${id} ada di list menu`);
+  }
   assert.ok(!normalRows.some((row) => row.id === 'menu:balance'), 'Cek Saldo hanya untuk owner');
   assert.ok(normalRows.every((row) => row.title.length <= 24 && row.description.length <= 72));
-  const owner = buildMenuSections({ owner: true });
-  const ownerRows = owner.flatMap((section) => section.rows);
+  const ownerRows = collect({ owner: true });
   assert.ok(ownerRows.some((row) => row.id === 'menu:balance'));
   assert.ok(ownerRows.some((row) => row.id === 'admin:open'));
   assert.ok(ownerRows.some((row) => row.id === 'menu:ownerhelp'), 'Fitur Owner tampil di menu owner');
-  assert.ok(ownerRows.length <= 10);
+  assert.ok(ownerRows.some((row) => row.id === 'menu:features:jpm:0'), 'JPM tampil di menu owner');
+  assert.ok(menuPageCount({ owner: true }) >= 2, 'menu owner berhalaman');
   assert.ok(!normalRows.some((row) => row.id === 'menu:ownerhelp'), 'Fitur Owner tidak tampil untuk non-owner');
   const ownerHelp = ownerMenuText();
   assert.match(ownerHelp, /chinfo/);
@@ -1972,10 +1981,13 @@ await test('menu sections use premium layout and owner admin row', () => {
 });
 
 await test('group menu shows group section and accepts prefixes . * ? ! $ #', async () => {
-  const sections = buildMenuSections({ isGroup: true });
-  const rows = sections.flatMap((section) => section.rows);
+  const rows = [];
+  for (let p = 0; p < menuPageCount(); p += 1) {
+    const sectionList = buildMenuSections({ isGroup: true, page: p });
+    rows.push(...sectionList.flatMap((section) => section.rows));
+  }
   assert.ok(rows.some((row) => row.id === 'menu:grouphelp'));
-  assert.ok(rows.length <= 10);
+  assert.ok(rows.length > 10, 'semua fitur tersebar di beberapa halaman list');
   const text = buildMenuText({ isGroup: true, groupName: 'Grup Tes' });
   assert.match(text, /Chat : 👥 Grup/);
   assert.match(text, /G R U P  M E N U/);
@@ -3133,7 +3145,9 @@ await test('menu interaktif menampilkan semua fitur di chat pribadi', async () =
   sent.length = 0;
   const ctx = makeCtx('628900000011@s.whatsapp.net');
   const body = buildMenuText({ owner: true, isGroup: false, pushName: 'Akszayn', senderNumber: '628111' });
-  const sections = buildMenuSections({ owner: true, isGroup: false });
+  const sections = buildMenuSections({ owner: true, isGroup: false, page: 0 });
+  const lastPage = menuPageCount({ owner: true }) - 1;
+  const lastSections = buildMenuSections({ owner: true, isGroup: false, page: lastPage });
   await sendList(
     sock,
     ctx.jid,
@@ -3145,8 +3159,8 @@ await test('menu interaktif menampilkan semua fitur di chat pribadi', async () =
   const interactive = msg.payload.interactive;
   const select = interactive.nativeFlow.buttons.find((b) => b.type === 'single_select');
   assert.ok(select, 'menu harus memakai list single_select');
-  const rows = select.sections.flatMap((section) => section.rows);
-  assert.ok(rows.length <= 10, 'baris menu maksimal 10');
+  const rows = [...select.sections, ...lastSections].flatMap((section) => section.rows);
+  assert.ok(select.sections.flatMap((section) => section.rows).length <= 10, 'baris menu maksimal 10 per halaman');
   assert.ok(rows.some((row) => row.id === 'menu:grouphelp'), 'menu fitur grup/channel/jpm tampil di chat pribadi');
   assert.ok(rows.some((row) => row.id === 'menu:ownerhelp'), 'menu owner tools tampil untuk owner');
   const text = `${interactive.body || ''}`;
@@ -6925,6 +6939,374 @@ await test('review 41: identitas sesi di grup memakai jid pengirim, bukan jid gr
     'anggota lain tidak boleh melihat transaksi'
   );
   assert.equal(ownershipAllowed(groupCtx, { jid: '628900000041@s.whatsapp.net' }), true, 'pemilik tetap boleh');
+});
+
+await test('review 42: updateOrder dengan status penting langsung ditulis ke file DB', async () => {
+  const ref = 'WA-FLUSH-REVIEW41';
+  db.addOrder({
+    refId: ref,
+    jid: 'user41@s.whatsapp.net',
+    itemId: 1001,
+    itemName: 'Produk',
+    price: 1000,
+    quantity: 1,
+    status: 'pending',
+    lastStatus: 'pending',
+    terminal: false
+  });
+  db.updateOrder(ref, { status: 'completed', lastStatus: 'completed', terminal: true });
+  const raw = JSON.parse(fs.readFileSync(backupLib.dbFilePath(), 'utf8'));
+  assert.equal(raw.orders[ref].status, 'completed', 'status order penting ditulis sinkron tanpa debounce');
+});
+
+await test('review 43: refreshDetail minta harga satuan sehingga total qty > 1 tidak dobel', async () => {
+  const { refreshDetail, estimateTotal } = await import('../src/order.js');
+  const detailCalls = [];
+  const fakeClient = {
+    async itemDetail(id, opts) {
+      detailCalls.push({ id, opts });
+      return { data: { id, price: 20000, stock: 5, purchase_check: { purchasable: true } } };
+    }
+  };
+  const order = {
+    row: { id: 2001, productName: 'ML', variantName: '86 Diamonds', orderProcess: 'auto' },
+    quantity: 3,
+    fields: { target: '123456' },
+    price: 1000
+  };
+  await refreshDetail(fakeClient, order);
+  assert.equal(detailCalls[0].opts.quantity, 1, 'itemDetail diminta quantity 1');
+  assert.equal(order.price, 20000, 'harga satuan diperbarui');
+  assert.equal(estimateTotal(order.row, order), 60000, 'total = 20.000 x 3, bukan 2x lipat');
+});
+
+await test('review 44: pending purchase berstatus paid tetap dilanjutkan poller', async () => {
+  const ref = 'TP-REVIEW43';
+  db.addPendingPurchase({
+    topupRefId: ref,
+    jid: 'user43@s.whatsapp.net',
+    status: 'paid',
+    paidAt: Date.now(),
+    price: 20000,
+    amount: 20000,
+    need: 20000,
+    orderPrice: 20000,
+    topupCredit: 0,
+    mode: 'customer_topup',
+    expiresAt: Date.now() + 600000,
+    orderSnapshot: { row: { id: 1001, displayName: 'Produk', price: 20000, orderProcess: 'auto' }, quantity: 1, fields: {} }
+  });
+  sent.length = 0;
+  await pollPendingPayments({ force: true, api, sock });
+  assert.equal(db.getPendingPurchase(ref), null, 'pending purchase selesai dan dihapus');
+  const orders = db.listUserOrders('user43@s.whatsapp.net');
+  assert.equal(orders.length, 1, 'order dibuat dari status paid yang tertunda');
+});
+
+await test('review 45: gagal kirim WhatsApp setelah order jadi tidak menandai paid_order_failed', async () => {
+  const { handlePaid } = await import('../src/services/paymentService.js');
+  const ref = 'TP-REVIEW44';
+  const orderRef = 'WA-REVIEW44';
+  const record = db.addPendingPurchase({
+    topupRefId: ref,
+    jid: 'user44@s.whatsapp.net',
+    status: 'pending',
+    orderRefId: orderRef,
+    price: 20000,
+    amount: 20000,
+    need: 20000,
+    orderPrice: 20000,
+    topupCredit: 0,
+    mode: 'customer_topup',
+    expiresAt: Date.now() + 600000,
+    orderSnapshot: { row: { id: 1001, displayName: 'Produk', price: 20000, orderProcess: 'auto' }, quantity: 1, fields: {} }
+  });
+  const fakeApi = {
+    async transaction() {
+      throw Object.assign(new Error('NOT_FOUND'), { status: 404, code: 'HTTP_404' });
+    },
+    async createOrder() {
+      return { data: { ref_id: orderRef, status: 'completed', amount: 20000, items: [] } };
+    }
+  };
+  const failingSock = {
+    async sendMessage() {
+      throw new Error('WA down');
+    }
+  };
+  await handlePaid(record, { price: 20000, amount: 20000 }, { api: fakeApi, sock: failingSock, logger });
+  assert.equal(db.getPendingPurchase(ref), null, 'pending purchase selesai dan dihapus, bukan paid_order_failed');
+  const order = db.getOrder(orderRef);
+  assert.ok(order, 'order tersimpan');
+  assert.equal(order.status, 'completed');
+});
+
+await test('review 46: notifier yang gagal kirim tidak menimpa status sehingga update dikirim ulang', async () => {
+  const ref = 'WA-NOTIF-REVIEW45';
+  const jid = 'notif45@s.whatsapp.net';
+  db.addOrder({
+    refId: ref,
+    jid,
+    itemId: 1001,
+    itemName: 'Produk',
+    price: 20000,
+    quantity: 1,
+    status: 'pending',
+    lastStatus: 'pending',
+    terminal: false
+  });
+  const fakeApi = {
+    async transaction(requested) {
+      if (requested !== ref) {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, code: 'HTTP_404' });
+      }
+      return { data: { ref_id: ref, status: 'completed', amount: 20000 } };
+    }
+  };
+  let fail = true;
+  const delivered = [];
+  const fakeSock = {
+    async sendMessage(to, content) {
+      if (fail) throw new Error('WA down');
+      delivered.push({ to, text: content.text });
+    }
+  };
+  const notifier = createNotifier({ api: fakeApi, logger, getSock: () => fakeSock });
+  await notifier.poll();
+  const afterFail = db.getOrder(ref);
+  assert.equal(afterFail.notifyAttempts, 1, 'percobaan gagal dicatat');
+  assert.equal(afterFail.lastStatus, 'pending', 'lastStatus tidak ditimpa saat kirim gagal');
+  assert.equal(afterFail.terminal, false, 'order belum dianggap selesai diberitahukan');
+
+  fail = false;
+  await notifier.poll();
+  const afterRetry = db.getOrder(ref);
+  assert.equal(afterRetry.terminal, true, 'polling berikutnya mengirim update');
+  assert.equal(typeof afterRetry.notifiedAt, 'number');
+  assert.equal(afterRetry.notifyAttempts, 0);
+  assert.ok(delivered.some((item) => item.to === jid && /Update Pesanan/.test(item.text)));
+});
+
+await test('review 47: base URL gateway jadibot hanya https ke host publik', async () => {
+  const { isValidBaseUrl } = await import('../src/services/jadibot/gatewayVault.js');
+  assert.equal(isValidBaseUrl('https://gw.example.com/api'), true);
+  assert.equal(isValidBaseUrl('http://gw.example.com/api'), false, 'http polos ditolak');
+  assert.equal(isValidBaseUrl('https://localhost/api'), false, 'localhost ditolak');
+  assert.equal(isValidBaseUrl('https://127.0.0.1/api'), false, 'loopback ditolak');
+  assert.equal(isValidBaseUrl('https://10.0.0.5/api'), false, 'jaringan privat ditolak');
+  assert.equal(isValidBaseUrl('https://192.168.1.10/api'), false, 'jaringan privat ditolak');
+  assert.equal(isValidBaseUrl('https://172.16.0.1/api'), false, 'jaringan privat ditolak');
+  assert.equal(isValidBaseUrl('https://169.254.169.254/latest'), false, 'metadata cloud ditolak');
+  assert.equal(isValidBaseUrl('https://[::1]/api'), false, 'IPv6 loopback ditolak');
+  assert.equal(isValidBaseUrl('https://user:pass@gw.example.com/api'), false, 'kredensial di URL ditolak');
+});
+
+await test('review 48: refund manual kedua untuk ref yang sama tidak mencatat mutasi dobel', async () => {
+  const ownerCtx = makeCtx('6281234567890@s.whatsapp.net');
+  const ref = 'TP-REVIEW47';
+  db.addPendingPurchase({
+    topupRefId: ref,
+    jid: 'user47@s.whatsapp.net',
+    status: 'paid_order_failed',
+    paidCredit: 7000,
+    orderPrice: 7000,
+    mode: 'customer_topup'
+  });
+  await plugins.ownerTools.onMessage(ownerCtx, { text: `!refund ${ref} transfer balik`, message: ownerCtx.message });
+  assert.match(lastBody(), /Refund manual dicatat/);
+  sent.length = 0;
+  await plugins.ownerTools.onMessage(ownerCtx, { text: `!refund ${ref} transfer balik lagi`, message: ownerCtx.message });
+  assert.match(lastBody(), /sudah dicatat/i);
+  const mutations = db.listCreditMutations().filter((item) => item.type === 'refund' && item.refId === ref);
+  assert.equal(mutations.length, 1, 'mutasi refund hanya tercatat sekali');
+});
+
+await test('review 49: cancelManualOrder hanya membatalkan order milik jid yang cocok', async () => {
+  const manualService = await import('../src/services/manualOrderService.js');
+  const ref = 'MO-REVIEW48';
+  db.addManualOrder({
+    refId: ref,
+    jid: 'owner48@s.whatsapp.net',
+    status: 'waiting_payment',
+    approvalStatus: 'pending',
+    itemName: 'Produk',
+    total: 10000,
+    quantity: 1,
+    orderSnapshot: {}
+  });
+  await manualService.cancelManualOrder('other48@s.whatsapp.net', ref);
+  assert.equal(db.getManualOrder(ref).status, 'waiting_payment', 'jid lain tidak bisa membatalkan');
+  await manualService.cancelManualOrder('owner48@s.whatsapp.net', ref);
+  assert.equal(db.getManualOrder(ref).status, 'canceled', 'jid pemilik membatalkan order');
+});
+
+await test('review 50: semua fitur tampil di list menu berhalaman, bukan hanya tombol', async () => {
+  const ids = buildMenuItems({ owner: true }).map((item) => item.id);
+  for (const key of ['tools', 'media', 'fun', 'donate', 'jadibot', 'channel', 'jpm']) {
+    assert.ok(ids.includes(`menu:features:${key}:0`), `row fitur ${key} ada di list`);
+  }
+  assert.ok(ids.includes('menu:grouphelp') && ids.includes('menu:ownerhelp') && ids.includes('admin:open'));
+  const pages = menuPageCount({ owner: true });
+  assert.ok(pages >= 2, 'menu utama dipaginasi');
+  const allRows = [];
+  for (let p = 0; p < pages; p += 1) {
+    const rows = buildMenuSections({ owner: true, page: p }).flatMap((section) => section.rows);
+    assert.ok(rows.length <= 10, `halaman ${p} maksimal 10 baris`);
+    allRows.push(...rows);
+  }
+  assert.ok(allRows.some((row) => row.id === 'menu:page:1'), 'ada navigasi halaman berikutnya');
+  assert.ok(allRows.some((row) => row.id === 'menu:page:0'), 'ada navigasi kembali ke halaman sebelumnya');
+  // Sublist fitur berisi perintah dan punya halaman lanjutan.
+  const tools = buildFeatureListSections('tools', { owner: true, page: 0 });
+  const toolRows = tools.sections.flatMap((section) => section.rows);
+  assert.ok(toolRows.some((row) => row.id === 'menu:cmd:calc'));
+  assert.ok(tools.totalPages >= 2 && toolRows.some((row) => row.id === 'menu:features:tools:1'));
+  const toolRows2 = buildFeatureListSections('tools', { owner: true, page: 1 }).sections.flatMap((section) => section.rows);
+  assert.ok(toolRows2.some((row) => row.id === 'menu:cmd:todo'), 'perintah todo ada di halaman 2 sublist tools');
+  assert.match(commandGuide('calc'), /!calc 12\*3/);
+  // Tombol menu membuka sublist fitur lewat list interaktif.
+  sent.length = 0;
+  await press(makeCtx('6281234567890@s.whatsapp.net'), 'menu:features:tools:0');
+  const subRows = lastRows();
+  assert.ok(subRows.some((row) => row.id === 'menu:cmd:calc'), 'sublist tools terkirim sebagai list');
+});
+
+await test('review 51: menu jadibot mengikuti semua baris menu bot utama', async () => {
+  const instance = await import('../src/services/jadibot/instanceHandler.js');
+  const first = instance.instanceMenuSections({ owner: true, page: 0 });
+  assert.ok(first.totalPages >= 2, 'menu instance berhalaman');
+  const allRows = [];
+  for (let p = 0; p < first.totalPages; p += 1) {
+    const page = instance.instanceMenuSections({ owner: true, page: p });
+    const rows = page.sections.flatMap((section) => section.rows);
+    assert.ok(rows.length <= 10, `halaman ${p} instance maksimal 10 baris`);
+    allRows.push(...rows);
+  }
+  const rowIds = allRows.map((row) => row.id);
+  assert.ok(rowIds.includes('inst:store') && rowIds.includes('inst:stok') && rowIds.includes('inst:key'));
+  for (const id of buildMenuItems({ owner: true }).map((item) => item.id)) {
+    assert.ok(rowIds.includes(id), `baris bot utama ${id} ikut di menu instance`);
+  }
+  const rec = { number: '628111111111', key: '628111111111', status: 'TRIAL', expiresAt: Date.now() + 86_400_000, prefix: '!' };
+  const text = instance.instanceMenuText(rec, Date.now(), {
+    owner: true,
+    pushName: 'Tes',
+    senderNumber: '628222222222',
+    page: 0,
+    totalPages: first.totalPages
+  });
+  assert.match(text, /B O T  I N F O/);
+  assert.match(text, /B O T  I N S T A N C E/);
+  assert.match(text, /Halaman : 1\//);
+  assert.match(text, /jadibotkey/);
+  // Baris menu bot utama yang didukung langsung menjalankan aksi instance.
+  const replies = [];
+  handleInstanceCommand({
+    record: rec,
+    isOwnerDevice: true,
+    message: {
+      key: { remoteJid: '628222222222@s.whatsapp.net', fromMe: false },
+      message: { listResponseMessage: { singleSelectReply: { selectedRowId: 'menu:help' }, title: 'Bantuan' } }
+    },
+    reply: (payload) => replies.push(typeof payload === 'string' ? payload : payload.caption || payload.text || '')
+  });
+  assert.ok(/Bantuan/.test(replies.join('\n')), 'baris Bantuan bot utama membuka bantuan instance');
+  replies.length = 0;
+  handleInstanceCommand({
+    record: rec,
+    isOwnerDevice: true,
+    message: {
+      key: { remoteJid: '628222222222@s.whatsapp.net', fromMe: false },
+      message: { listResponseMessage: { singleSelectReply: { selectedRowId: 'inst:cmd:calc' }, title: 'calc' } }
+    },
+    reply: (payload) => replies.push(typeof payload === 'string' ? payload : payload.text || '')
+  });
+  assert.match(replies.join('\n'), /!calc 12\*3/);
+  assert.match(replies.join('\n'), /bot utama/i);
+});
+
+await test('review 52: alur lengkap pembayaran manual jadibot bisa dikonfirmasi lalu nomor ditautkan', async () => {
+  const { manager, fake } = newJbManager();
+  jbRuntime.setJadibotRuntime({ manager, api, logger, getSock: () => jbMainSock });
+  try {
+    const buyer = '6287700000991@s.whatsapp.net';
+    const botNumber = '6287700000992';
+    const ctx = makeCtx(buyer);
+    sent.length = 0;
+    await jbPlugin.onButton(ctx, { id: 'jb:buy:mingguan:manual' });
+    sent.length = 0;
+    await jbPlugin.onMessage(ctx, { text: botNumber, message: ctx.message });
+    const order = db.listJbOrders().find((item) => item.ownerJid === buyer && item.number === botNumber);
+    assert.ok(order && order.method === 'manual', 'order manual dibuat');
+    assert.match(lastBody(), /belum tertaut/, 'info nomor belum tertaut tampil');
+
+    const proofCtx = makeCtx(buyer);
+    proofCtx.message = {
+      key: { remoteJid: buyer, id: 'proof-jb-51', fromMe: false },
+      message: { imageMessage: { mimetype: 'image/jpeg', fileLength: 2048, caption: '' } }
+    };
+    proofCtx.downloadMediaMessage = async () => Buffer.from('proof-51');
+    sent.length = 0;
+    await jbPlugin.onMessage(proofCtx, { text: '', message: proofCtx.message });
+    assert.ok(db.getJbOrder(order.id).proofPath, 'bukti tersimpan');
+    assert.ok(
+      sent.some((entry) => JSON.stringify(entry.payload || {}).includes(`jb:confirm:${order.id}`)),
+      'owner dapat tombol konfirmasi manual'
+    );
+    assert.ok(
+      sent.some((entry) => JSON.stringify(entry.payload || {}).includes(`jb:reject:${order.id}`)),
+      'owner dapat tombol tolak manual'
+    );
+
+    // Owner menekan tombol Konfirmasi.
+    const ownerCtx = makeCtx(`${config.owner.numbers[0]}@s.whatsapp.net`);
+    sent.length = 0;
+    await jbPlugin.onButton(ownerCtx, { id: `jb:confirm:${order.id}` });
+    assert.match(lastBody(), /dikonfirmasi dan diaktifkan/);
+    assert.equal(db.getJbOrder(order.id).status, 'PAID');
+    const active = db.getJbInstance(botNumber);
+    assert.equal(active.status, 'ACTIVE');
+    const activeExpiry = active.expiresAt;
+
+    // Nomor aktif tetapi belum tertaut: pairing langsung jalan tanpa pilih paket lagi.
+    sent.length = 0;
+    await jbPlugin.onButton(ctx, { id: 'jb:pairing' });
+    sent.length = 0;
+    await jbPlugin.onMessage(ctx, { text: botNumber, message: ctx.message });
+    assert.match(lastBody(), /sudah aktif/);
+    assert.match(lastBody(), /Menyiapkan kode pairing/);
+    const sock = fake.created[fake.created.length - 1];
+    assert.equal(sock.number, botNumber, 'socket pairing dibuat untuk nomor bot');
+    jbMainSent.length = 0;
+    sock.emit('qr', 'qr-51');
+    await sleep(10);
+    sock.emit('open');
+    await sleep(20);
+    assert.equal(db.getJbInstance(botNumber).status, 'ACTIVE');
+    assert.equal(db.getJbInstance(botNumber).expiresAt, activeExpiry, 'masa aktif tidak berubah');
+    assert.ok(jbMainSent.some((entry) => /Bot jadibot aktif/.test(entry.content.text || '')), 'nomor tertaut dan bot aktif');
+
+    // Nomor yang sudah aktif dan tertaut tidak bisa ditautkan ulang lewat paket baru.
+    sent.length = 0;
+    await jbPlugin.onMessage(ctx, { text: `!jadibot pairing ${botNumber}`, message: ctx.message });
+    const rows = lastRows();
+    assert.ok(rows.some((row) => row.id === `jb:go:pairing:mingguan:${botNumber}`), 'picker paket tampil');
+    sent.length = 0;
+    await jbPlugin.onList(ctx, { id: `jb:go:pairing:mingguan:${botNumber}` });
+    assert.match(lastBody(), /masih aktif/, 'nomor tertaut ditolak pairing ulang');
+
+    // Perintah teks !jadibotconfirm tetap berlaku.
+    const secondOrder = (await jbPayment.createJbOrder({ type: 'bot', ownerJid: buyer, number: '6287700000993', planId: 'mingguan', method: 'manual', api })).order;
+    db.updateJbOrder(secondOrder.id, { bukti: 'image', proofType: 'image', proofPath: 'data/smoke-jadibot/proof-test-51.jpg', proofAt: Date.now() });
+    sent.length = 0;
+    await jbPlugin.onMessage(ownerCtx, { text: `!jadibotconfirm ${secondOrder.id}`, message: ownerCtx.message });
+    assert.match(lastBody(), /dikonfirmasi dan diaktifkan/);
+    assert.equal(db.getJbOrder(secondOrder.id).status, 'PAID');
+    assert.equal(db.getJbInstance('6287700000993').status, 'ACTIVE');
+  } finally {
+    await manager.closeAll();
+    jbRuntime.setJadibotRuntime(jbOriginalRuntime);
+  }
 });
 
 Object.assign(config.jadibot, JB_ORIGINAL);

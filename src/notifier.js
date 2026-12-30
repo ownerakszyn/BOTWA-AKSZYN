@@ -60,7 +60,8 @@ export function createNotifier({ api, logger, getSock }) {
         });
       } catch (error) {
         const attempts = Number(record.notifyAttempts || 0) + 1;
-        db.updateOrder(record.refId, { notifyAttempts: attempts, lastStatus: status, status });
+        // Jangan timpa lastStatus/status: update yang gagal harus dikirim ulang di polling berikutnya.
+        db.updateOrder(record.refId, { notifyAttempts: attempts });
         logger?.warn?.({ refId: record.refId, error: error.message, attempts }, 'Notifier: gagal kirim update order');
       }
     }
@@ -104,7 +105,8 @@ export function createNotifier({ api, logger, getSock }) {
         });
       } catch (error) {
         const attempts = Number(record.notifyAttempts || 0) + 1;
-        db.updateTopup(record.refId, { notifyAttempts: attempts, lastStatus: status, status });
+        // Jangan timpa lastStatus/status: update yang gagal harus dikirim ulang di polling berikutnya.
+        db.updateTopup(record.refId, { notifyAttempts: attempts });
         logger?.warn?.({ refId: record.refId, error: error.message, attempts }, 'Notifier: gagal kirim update top up');
       }
     }

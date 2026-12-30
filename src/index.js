@@ -42,7 +42,7 @@ import {
   resolveMember,
   sameUser
 } from './services/groupStore.js';
-import { buildMenuText, buildMenuSections } from './plugins/menu.js';
+import { buildMenuText, buildMenuSections, menuPageCount } from './plugins/menu.js';
 import { handleWebhook, readBodyLimited } from './services/paymentGateway.js';
 import http from 'node:http';
 import { SekaliPayClient } from './sekalipay.js';
@@ -735,18 +735,22 @@ function createContext(jid, message, senderIds, { isGroup = false, groupMetadata
       return activeSock.sendMessage(jid, { image, caption }, { quoted: message });
     },
 
-    async sendMenu() {
+    async sendMenu(page = 0) {
       const menu = config.menu;
       const owner = isOwner(senderIds);
+      const totalPages = menuPageCount({ owner });
+      const safePage = Math.min(Math.max(Number(page) || 0, 0), totalPages - 1);
       const body = buildMenuText({
         owner,
         isGroup,
         groupName: groupMetadata?.subject || '',
         pushName: message.pushName || '',
-        senderNumber: getSenderNumber(pnId)
+        senderNumber: getSenderNumber(pnId),
+        page: safePage,
+        totalPages
       });
       const image = loadMenuImage();
-      const sections = buildMenuSections({ owner, isGroup });
+      const sections = buildMenuSections({ owner, isGroup, page: safePage });
       // Menu interaktif (list single select) dengan info lengkap dan semua fitur.
       return sendList(
         activeSock,

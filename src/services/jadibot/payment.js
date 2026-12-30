@@ -179,7 +179,7 @@ export async function testAndSaveInstanceGateway({
   const providerName = String(provider || 'sekalipay').trim().toLowerCase();
   if (providerName !== 'sekalipay') return { ok: false, error: 'Provider belum didukung. Gunakan sekalipay.' };
   const url = String(baseUrl || '').trim();
-  if (!isValidBaseUrl(url)) return { ok: false, error: 'Base URL tidak valid. Gunakan http:// atau https://.' };
+  if (!isValidBaseUrl(url)) return { ok: false, error: 'Base URL tidak valid. Gunakan URL https:// publik, bukan http atau alamat internal.' };
   const key = String(apiKey || '').trim();
   if (!isValidGatewayKey(key)) return { ok: false, error: 'Format API key tidak valid.' };
   const test = await testGatewayConnection({ baseUrl: url, apiKey: key });
