@@ -138,7 +138,7 @@ const config = {
     welcome:
       process.env.BOT_WELCOME ||
       'Halo! Selamat datang di *{name}*. Tekan tombol di bawah untuk mulai.',
-    footer: process.env.BOT_FOOTER || '© {name} • WhatsApp Store Bot',
+    footer: process.env.BOT_FOOTER || '© {name} • AKSZYN STORE',
     maxMessageLength: toNumber(process.env.MAX_MESSAGE_LENGTH, 3500),
 
     pairing: {

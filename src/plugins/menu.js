@@ -78,7 +78,7 @@ export default {
     }
 
     if (id === 'menu:grouphelp') {
-      await sendFeatureList(ctx, 'group', 0);
+      await ctx.sendText(groupMenuText({ owner: Boolean(ctx.isOwner) }));
       return true;
     }
 
@@ -244,6 +244,9 @@ export const FEATURE_GROUPS = [
       { cmd: 'antiraid', desc: 'Proteksi join massal: !antiraid on/off' },
       { cmd: 'captcha', desc: 'Verifikasi member baru: !captcha on/off' },
       { cmd: 'filterkata', desc: 'Blokir kata: !filterkata add <kata>' },
+      { cmd: 'addtoxic', desc: 'Tambah kata toxic: !addtoxic <kata>' },
+      { cmd: 'deltoxic', desc: 'Hapus kata toxic: !deltoxic <kata>' },
+      { cmd: 'listtoxic', desc: 'Daftar kata toxic: !listtoxic' },
       { cmd: 'whitelistlink', desc: 'Domain diizinkan: !whitelistlink add <domain>' },
       { cmd: 'trusted', desc: 'Member tepercaya: !trusted add @user' },
       { cmd: 'listinaktif', desc: 'Member pasif: !listinaktif [hari]' },
@@ -358,6 +361,26 @@ export const FEATURE_GROUPS = [
     ]
   }
 ];
+
+/** Teks semua fitur dari FEATURE_GROUPS. Dipakai menu grup dan menu jadibot. */
+export function featureMenuText({ prefix = config.bot.prefix, all = false, owner = false, compact = false } = {}) {
+  const blocks = [];
+  for (const group of FEATURE_GROUPS) {
+    if (!all && group.ownerOnly && !owner) continue;
+    const commands = group.commands.filter((entry) => all || !entry.ownerOnly || owner);
+    if (!commands.length) continue;
+    const lines = [`*${group.title}*${group.ownerOnly && !owner ? ' _(khusus owner)_' : ''}`];
+    if (compact) {
+      lines.push(`• ${commands.map((entry) => `${prefix}${entry.cmd}`).join(' ')}`);
+    } else {
+      for (const entry of commands) {
+        lines.push(`• ${prefix}${entry.cmd} — ${entry.desc.replace(/!/g, prefix)}`);
+      }
+    }
+    blocks.push(lines.join('\n'));
+  }
+  return blocks.join('\n\n');
+}
 
 const FEATURE_ROW_IDS = {
   group: 'menu:grouphelp',
@@ -612,7 +635,8 @@ export function helpText() {
   ].join('\n');
 }
 
-// Daftar perintah grup untuk chat grup. Prefix grup: . * ? ! $ #
+// Teks menu grup: hanya memakai featureMenuText agar tidak ada daftar ganda.
+// Prefix grup: . * ? ! $ #
 export function groupMenuText() {
   const p = '.';
   return [
@@ -621,65 +645,7 @@ export function groupMenuText() {
     'Prefix grup: . * ? ! $ # (dan /)',
     'Contoh: *.kick @user*, *!tagall Halo*, *#antilink on*',
     '',
-    '*Admin grup:*',
-    `• ${p}kick / ${p}add / ${p}promote / ${p}demote — kelola member`,
-    `• ${p}tagall / ${p}hidetag — tag semua member`,
-    `• ${p}groupinfo / ${p}listadmin / ${p}linkgc / ${p}resetlinkgc`,
-    `• ${p}open [durasi] / ${p}close [durasi] — otomatis balik setelah durasi`,
-    `• ${p}setnamegc / ${p}setdeskgc / ${p}setppgc / ${p}getppgc`,
-    `• ${p}poll <tanya> | opsi1 | opsi2 — buat poll`,
-    '',
-    '*Penjaga grup:*',
-    `• ${p}antilink ${p}antitoxic ${p}antisticker ${p}antidocument ${p}antimedia on/off`,
-    `• ${p}warn ${p}listwarn ${p}resetwarn ${p}setmaxwarn — sistem warning`,
-    `• ${p}slowmode on 30 | onlycommand 30 | off`,
-    `• ${p}afk <alasan> — status AFK`,
-    `• ${p}antidelete ${p}antiedit on/off — notifikasi pesan dihapus/diedit`,
-    `• ${p}mute @user [durasi] / ${p}unmute @user / ${p}listmute — mute member`,
-    '',
-    '*Keamanan grup (admin):*',
-    `• ${p}antivirtex ${p}antiraid on/off — proteksi pesan besar & join massal`,
-    `• ${p}captcha on/off / ${p}captcha timeout <detik> — verifikasi member baru`,
-    `• ${p}filterkata on/off / add|del|list <kata> — blokir kata terlarang`,
-    `• ${p}whitelistlink on/off / add|del|list <domain> — batasi link`,
-    `• ${p}trusted add|del|list @user — member tepercaya`,
-    `• ${p}listinaktif [hari] / ${p}kickinaktif <hari> confirm — kelola member pasif`,
-    `• ${p}temagc set <teks> / reset — tema/deskripsi grup`,
-    `• ${p}jadwalgc set open|close HH:MM / off — jadwal harian`,
-    `• ${p}rekapgrup [hari] — rekap aktivitas grup`,
-    '',
-    '*Catatan, info & komunitas:*',
-    `• ${p}addcmd <nama> <isi> / ${p}delcmd <nama> / ${p}listcmd — perintah buatan grup`,
-    `• ${p}addnote <nama> <isi> / ${p}note <nama> / ${p}delnote <nama> / ${p}listnote`,
-    `• ${p}tagadmin <pesan> — tag semua admin`,
-    `• ${p}ephemeral off|1d|7d|90d — pesan sementara`,
-    `• ${p}pin / ${p}unpin — reply pesan untuk sematkan/lepas`,
-    `• ${p}listreq / ${p}acc <nomor|all> / ${p}tolakreq <nomor|all> — permintaan bergabung`,
-    `• ${p}giveaway <hadiah> | <durasi> | [pemenang] / ${p}ikut / ${p}gapeserta / ${p}gaend / ${p}gabatal`,
-    `• ${p}absen [keterangan] / ${p}listabsen / ${p}resetabsen`,
-    '',
-    '*Sticker, media & hiburan:*',
-    `• ${p}sticker / ${p}swm / ${p}toimg / ${p}tovideo (butuh ffmpeg)`,
-    `• ${p}play <judul> / ${p}tiktok <link> / ${p}ai <tanya>`,
-    `• ${p}qc <warna> <teks> — quote sticker`,
-    `• ${p}kerangajaib ${p}cekjodoh ${p}cekhodam ${p}ramalan ${p}kapal ${p}ship`,
-    `• ${p}quotes ${p}gombalan ${p}suit ${p}tebaktebakan ${p}kuis`,
-    `• ${p}donatur / ${p}listdonatur / ${p}sewabot`,
-    '',
-    '*Buyer tools (semua member):*',
-    `• ${p}calc ${p}base64 ${p}terbilang ${p}konversi ${p}zakat`,
-    `• ${p}qrcode ${p}barcode ${p}worldclock ${p}readmore`,
-    `• ${p}pomodoro <menit> / ${p}pomodoro off — timer fokus`,
-    `• ${p}todo add|list|done|del|clear — daftar tugas pribadi`,
-    '',
-    '*Sambutan member:*',
-    `• ${p}welcome / ${p}goodbye on/off/set <teks> — sambutan member`,
-    `• ${p}setrulesgrup / ${p}rulesgrup / ${p}resetrulesgrup`,
-    '',
-    '*Owner bot:*',
-    `• ${p}mode [public|self] / ${p}setbio <teks> / ${p}plugins — alat owner`,
-    `• ${p}chinfo <link> / ${p}setch <link|off> / ${p}chfollow / ${p}chcreate <nama> — channel`,
-    `• ${p}jpm <teks> / ${p}jpmtag <teks> / ${p}jpmlist / ${p}jpmstop — broadcast grup`
+    featureMenuText({ prefix: p, all: true, compact: true })
   ].join('\n');
 }
 
@@ -739,6 +705,23 @@ export function welcomeText() {
 }
 
 // Teks menu utama bergaya kartu info seperti bot premium.
+// Pecah daftar perintah jadi baris pendek agar tampilan menu rapi.
+function wrapMenuCommands(names, width = 44) {
+  const lines = [];
+  let line = '';
+  for (const name of names) {
+    const next = line ? `${line} ${name}` : name;
+    if (line && next.length > width) {
+      lines.push(line);
+      line = name;
+    } else {
+      line = next;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 export function buildMenuText({
   owner = false,
   isGroup = false,
@@ -802,20 +785,16 @@ export function buildMenuText({
     '┃',
     '┃ *╭─ 乂 G R U P  M E N U*',
     '┃ ◦ Prefix : . * ? ! $ #',
-    '┃ ◦ 🛡️ Admin — .kick .add .promote .open .close',
-    '┃ ◦ 📢 Tag — .tagall .hidetag .tagadmin',
-    '┃ ◦ ⚙️ Jaga — .antilink .slowmode .mute .antidelete',
-    '┃ ◦ 🛡️ Keamanan — .antivirtex .antiraid .captcha .filterkata .trusted',
-    '┃ ◦ 🎨 Media — .sticker .swm .play .tiktok .ai .suit .kuis',
-    '┃ ◦ 👋 Sambut — .welcome .goodbye .rulesgrup',
-    '┃ ◦ 📝 Lain — .note .giveaway .absen .addcmd .pin',
-    '┃ ◦ 📢 Channel — .chinfo .setch .chfollow .chcreate',
-    '┃ ◦ 📣 JPM — .jpm .jpmtag .jpmlist .jpmstop',
-    '┃ ◦ ⚙️ Owner — .mode .setbio .plugins',
-    '┃ ◦ 🛠️ Tools — .calc .base64 .terbilang .qrcode .todo .pomodoro',
-    '┃ ◦ ℹ️ Info — .groupinfo .listadmin .linkgc',
+    ...FEATURE_GROUPS.flatMap((group) => {
+      const lines = wrapMenuCommands(group.commands.map((entry) => `.${entry.cmd}`));
+      const ownerTag = group.ownerOnly ? ' (khusus owner)' : '';
+      return [
+        `┃ ◦ ${group.title}${ownerTag}`,
+        ...lines.map((line) => `┃   ${line}`)
+      ];
+    }),
     '┃',
-    `*╰─〔 ${prefix}menu • ${config.bot.name} 〕*`
+    footerText()
   ];
 
   return lines.join('\n');

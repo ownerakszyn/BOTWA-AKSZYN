@@ -42,7 +42,7 @@ import {
   resolveMember,
   sameUser
 } from './services/groupStore.js';
-import { buildMenuText, buildMenuSections, menuPageCount } from './plugins/menu.js';
+import { buildMenuText, buildMenuSections, groupMenuText, menuPageCount } from './plugins/menu.js';
 import { handleWebhook, readBodyLimited } from './services/paymentGateway.js';
 import http from 'node:http';
 import { SekaliPayClient } from './sekalipay.js';
@@ -511,7 +511,9 @@ async function handleMessage(message, socket) {
       botIds.some((id) => sameUser(id, jid) || (message.key.remoteJidAlt && sameUser(id, message.key.remoteJidAlt)));
     const trimmed = rawText.trim();
     const commandLike =
-      /^[.*?!$#/][a-z0-9]+(?:\s|$)/i.test(trimmed) || /^(jadibot|menu|start|mulai|help|bantuan)$/i.test(trimmed);
+      /^[.*?!$#/][a-z0-9]+(?:\s|$)/i.test(trimmed) ||
+      /^jadibot(?:confirm|reject)\b/i.test(trimmed) ||
+      /^(jadibot|menu|start|mulai|help|bantuan)$/i.test(trimmed);
     if (!selfChat || !commandLike) {
       logger.debug({ jid, selfChat, text: trimmed.slice(0, 80) }, 'Pesan dari perangkat sendiri diabaikan');
       return;
@@ -752,7 +754,7 @@ function createContext(jid, message, senderIds, { isGroup = false, groupMetadata
       const image = loadMenuImage();
       const sections = buildMenuSections({ owner, isGroup, page: safePage });
       // Menu interaktif (list single select) dengan info lengkap dan semua fitur.
-      return sendList(
+      const sent = await sendList(
         activeSock,
         jid,
         {
@@ -765,6 +767,11 @@ function createContext(jid, message, senderIds, { isGroup = false, groupMetadata
         },
         message
       );
+      // Di grup, kirim juga teks menu lengkap agar semua fitur terbaca.
+      if (isGroup) {
+        await activeSock.sendMessage(jid, { text: groupMenuText({ owner }) }, { quoted: message });
+      }
+      return sent;
     }
   };
 }

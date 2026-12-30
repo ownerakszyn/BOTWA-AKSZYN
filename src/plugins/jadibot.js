@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from '../../config.js';
 import db, { flushDatabase } from '../db.js';
-import { formatRupiah, footerText, sendButtons, truncate, userJidOf } from '../helpers.js';
+import { formatRupiah, footerText, getText, sendButtons, truncate, userJidOf } from '../helpers.js';
 import { clearSession, getSession, setSession, updateSession } from '../state.js';
 import { createJadibotManager, keyFromJid } from '../services/jadibot/manager.js';
 import { renderQrPng } from '../services/qrImage.js';
@@ -53,6 +53,38 @@ const DOC_MIMES = [...IMAGE_MIMES, 'application/pdf'];
 const inputKey = (jid) => `jb-input:${jid}`;
 const confirmKey = (jid) => `jb-confirm:${jid}`;
 const manualKey = (jid) => `jb-manual:${jid}`;
+const ORDER_ID_RE = /JBS?-\d{8}-\d{6}-[A-F0-9]{6}/i;
+
+const normalizeOrderId = (value = '') => String(value || '').trim().replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, '').toUpperCase();
+
+// Cari ID order di teks pesan atau pesan yang dibalas (mis. owner reply bukti).
+function orderIdFromMessage(message) {
+  const content = message?.message || {};
+  const quoted =
+    content.extendedTextMessage?.contextInfo?.quotedMessage ||
+    content.imageMessage?.contextInfo?.quotedMessage ||
+    content.documentMessage?.contextInfo?.quotedMessage;
+  const texts = [
+    getText(message),
+    quoted?.conversation,
+    quoted?.extendedTextMessage?.text,
+    quoted?.imageMessage?.caption,
+    quoted?.documentMessage?.caption
+  ].filter(Boolean);
+  for (const text of texts) {
+    const match = String(text).match(ORDER_ID_RE);
+    if (match) return match[0].toUpperCase();
+  }
+  return '';
+}
+
+function pendingManualOrderId() {
+  const pending = db
+    .listJbOrders()
+    .filter((order) => order.status === 'PENDING' && order.method === 'manual' && order.proofPath)
+    .sort((a, b) => Number(b.proofAt || b.createdAt || 0) - Number(a.proofAt || a.createdAt || 0));
+  return pending[0]?.id || '';
+}
 
 let expiryInterval = null;
 let pollInterval = null;
@@ -694,9 +726,12 @@ async function handleOwnerCommand(ctx, cmd, rest, prefix) {
 
   if (cmd === 'jadibotconfirm' || cmd === 'jadibotreject') {
     const parts = rest.split(/\s+/).filter(Boolean);
-    const orderId = String(parts[0] || '').trim();
+    const orderId =
+      normalizeOrderId(parts[0]) || orderIdFromMessage(ctx.message) || (cmd === 'jadibotconfirm' ? pendingManualOrderId() : '');
     if (!orderId) {
-      await ctx.sendText(`Gunakan: *${prefix}${cmd} <id_order>*`);
+      await ctx.sendText(
+        `Gunakan: *${prefix}${cmd} <id_order>*\nBalas pesan bukti dengan perintah ini juga bisa, atau sertakan ID order.`
+      );
       return true;
     }
     const result =
@@ -977,7 +1012,7 @@ async function handleInteraction(ctx, id) {
       await ctx.sendText('❌ Perintah ini khusus owner bot.');
       return true;
     }
-    const orderId = parts.slice(2).join(':');
+    const orderId = normalizeOrderId(parts.slice(2).join(':'));
     if (!orderId) {
       await ctx.sendText('❌ Order tidak ditemukan.');
       return true;
@@ -1044,14 +1079,29 @@ export default {
     // Bukti pembayaran manual: gambar/dokumen bisa datang tanpa caption, jadi cek sebelum raw kosong.
     const manualEarly = getSession(manualKey(userJidOf(ctx)));
     const contentEarly = ctx.message?.message || {};
-    if (manualEarly && (contentEarly.imageMessage || contentEarly.documentMessage)) {
-      const order = db.getJbOrder(manualEarly.orderId);
-      if (order && order.status === 'PENDING') {
+    if (contentEarly.imageMessage || contentEarly.documentMessage) {
+      let order = manualEarly ? db.getJbOrder(manualEarly.orderId) : null;
+      if (!order || order.status !== 'PENDING') {
+        // Order sudah diproses/kedaluwarsa: lepas sesi agar media lain tidak tertelan.
+        if (manualEarly) clearSession(manualKey(userJidOf(ctx)));
+        // Sesi bisa hilang bila bot restart: cari order manual pending milik pengirim.
+        const sender = keyFromJid(userJidOf(ctx));
+        order =
+          db
+            .listJbOrders()
+            .filter(
+              (item) =>
+                item.status === 'PENDING' &&
+                item.method === 'manual' &&
+                !item.proofPath &&
+                keyFromJid(item.ownerJid) === sender
+            )
+            .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))[0] || null;
+      }
+      if (order) {
         await handleManualProof(ctx, order, prefix);
         return true;
       }
-      // Order sudah diproses/kedaluwarsa: lepas sesi agar media lain tidak tertelan.
-      clearSession(manualKey(userJidOf(ctx)));
     }
     if (!raw) return false;
     if (/jadibot/i.test(raw)) {
@@ -1143,7 +1193,12 @@ export default {
       return true;
     }
 
-    const parsed = parseCommand(raw, prefix) || (bareJadibot ? { cmd: 'jadibot', rest: '' } : null);
+    let parsed = parseCommand(raw, prefix) || (bareJadibot ? { cmd: 'jadibot', rest: '' } : null);
+    if (!parsed && !ctx.isGroup) {
+      // Perintah konfirmasi owner boleh tanpa prefix di chat pribadi.
+      const bare = raw.match(/^(jadibot(?:confirm|reject))\b[\s]*([\s\S]*)$/i);
+      if (bare) parsed = { cmd: bare[1].toLowerCase(), rest: String(bare[2] || '').trim() };
+    }
     if (!parsed) return false;
 
     // F17: kelola API key payment gateway milik instance.

@@ -431,14 +431,22 @@ export async function applyPaidOrder(order, { manager, now = Date.now() } = {}) 
     flushDatabase();
     await notifyUser(manager, order.ownerJid, `✅ Add-on Store aktif untuk *${order.number}* sampai ${new Date(base + days * DAY_MS).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB.`);
   } else {
-    await manager?.activate?.({
-      ownerJid: order.ownerJid,
-      number: order.number,
-      days,
-      plan: order.paket,
-      orderId: order.id,
-      now
-    });
+    if (manager?.activate) {
+      const activated = await manager.activate({
+        ownerJid: order.ownerJid,
+        number: order.number,
+        days,
+        plan: order.paket,
+        orderId: order.id,
+        now
+      });
+      if (activated && activated.ok === false) {
+        // Aktivasi gagal: kembalikan order ke PENDING agar bisa dikonfirmasi ulang.
+        db.updateJbOrder(order.id, { status: 'PENDING', paidAt: 0, updatedAt: now });
+        flushDatabase();
+        return { ok: false, error: activated.error || 'Gagal mengaktifkan bot jadibot.' };
+      }
+    }
     flushDatabase();
   }
   return { ok: true, order: db.getJbOrder(order.id) };
@@ -498,6 +506,7 @@ export async function confirmManualOrder(orderId, { manager, now = Date.now(), b
   manager = manager || getJadibotRuntime()?.manager;
   const order = db.getJbOrder(orderId);
   if (!order) return { ok: false, error: 'Order tidak ditemukan.' };
+  if (order.status === 'PAID') return { ok: true, duplicate: true, order };
   if (order.status !== 'PENDING') return { ok: false, error: `Order sudah ${order.status}.` };
   // Bukti harus tersimpan di disk (proofPath), bukan hanya penanda tipe.
   if (!order.proofPath || !order.bukti) return { ok: false, error: 'Bukti pembayaran belum dikirim user.' };

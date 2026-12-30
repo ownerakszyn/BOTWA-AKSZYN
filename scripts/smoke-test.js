@@ -1974,9 +1974,13 @@ await test('menu sections use premium layout and owner admin row', () => {
   assert.match(normalText, /◦ Owner : 6281••••890/);
   assert.match(normalText, /◦ Status Owner : ❌/);
   assert.match(ownerText, /◦ Status Owner : ✅/);
-  assert.match(ownerText, /Channel — \.chinfo/);
-  assert.match(ownerText, /JPM — \.jpm /);
-  assert.match(ownerText, /Owner — \.mode/);
+  assert.match(ownerText, /📢 Channel\n/);
+  assert.match(ownerText, /\.chinfo/);
+  assert.match(ownerText, /📣 JPM/);
+  assert.match(ownerText, /\.jpm /);
+  assert.match(ownerText, /👑 Fitur Owner/);
+  assert.match(ownerText, /\.mode/);
+  assert.match(ownerText, /© aksz[^\n]*AKSZYN STORE/);
   assert.equal((normalText.match(/◦ Owner :/g) || []).length, 1);
 });
 
@@ -1996,14 +2000,22 @@ await test('group menu shows group section and accepts prefixes . * ? ! $ #', as
   const groupHelp = groupMenuText();
   assert.match(groupHelp, /\.kick/);
   assert.match(groupHelp, /\.tagall/);
-  assert.match(groupHelp, /open \[durasi\] \/ \.close \[durasi\]/);
+  assert.match(groupHelp, /\.open/);
+  assert.match(groupHelp, /\.close/);
   assert.match(groupHelp, /channel/i);
   assert.match(groupHelp, /\.jpm/);
+  // Menu grup memuat semua fitur dari menu utama, termasuk yang owner-only.
+  for (const cmd of ['calc', 'sticker', 'kuis', 'donatur', 'jadibotkey', 'admin', 'warn', 'addnote']) {
+    assert.ok(groupHelp.includes(`.${cmd}`), `menu grup memuat .${cmd}`);
+  }
   const privateText = buildMenuText({ isGroup: false });
   assert.match(privateText, /G R U P  M E N U/, 'menu fitur grup/channel/jpm tampil di chat pribadi');
-  assert.match(privateText, /Channel — \.chinfo/);
-  assert.match(privateText, /JPM — \.jpm /);
-  assert.match(privateText, /Owner — \.mode/);
+  assert.match(privateText, /📢 Channel/);
+  assert.match(privateText, /\.chinfo/);
+  assert.match(privateText, /📣 JPM/);
+  assert.match(privateText, /\.jpm /);
+  assert.match(privateText, /👑 Fitur Owner/);
+  assert.match(privateText, /\.mode/);
 });
 
 await test('channel response normalization supports all API shapes', () => {
@@ -3163,11 +3175,13 @@ await test('menu interaktif menampilkan semua fitur di chat pribadi', async () =
   assert.ok(select.sections.flatMap((section) => section.rows).length <= 10, 'baris menu maksimal 10 per halaman');
   assert.ok(rows.some((row) => row.id === 'menu:grouphelp'), 'menu fitur grup/channel/jpm tampil di chat pribadi');
   assert.ok(rows.some((row) => row.id === 'menu:ownerhelp'), 'menu owner tools tampil untuk owner');
-  const text = `${interactive.body || ''}`;
+  // Teks menu lengkap (body) memuat semua fitur; body list WhatsApp dipotong 1024.
+  const text = body || interactive.body || '';
   assert.match(text, /G R U P  M E N U/);
   assert.match(text, /Channel/);
   assert.match(text, /JPM/);
   assert.match(text, /Owner/);
+  assert.match(interactive.body || '', /B O T  I N F O/);
   assert.ok(!sent.some((entry) => entry.payload?.rich), 'kartu rich tidak dipakai lagi');
 });
 
@@ -3566,7 +3580,8 @@ await test('command stats and owner topcmd/errorlog', async () => {
 
   assert.match(ownerMenuText(), /topcmd/);
   assert.match(ownerMenuText(), /errorlog/);
-  assert.match(groupMenuText(), /Buyer tools/);
+  assert.match(groupMenuText(), /🧰 Tools/);
+  assert.match(groupMenuText(), /\.calc/);
 });
 
 console.log('\n▶ Keamanan grup');
@@ -7303,6 +7318,50 @@ await test('review 52: alur lengkap pembayaran manual jadibot bisa dikonfirmasi 
     assert.match(lastBody(), /dikonfirmasi dan diaktifkan/);
     assert.equal(db.getJbOrder(secondOrder.id).status, 'PAID');
     assert.equal(db.getJbInstance('6287700000993').status, 'ACTIVE');
+  } finally {
+    await manager.closeAll();
+    jbRuntime.setJadibotRuntime(jbOriginalRuntime);
+  }
+});
+
+await test('review 53: !jadibotconfirm bisa tanpa ID (balas bukti), tanpa prefix, dan gagal aktivasi mengembalikan PENDING', async () => {
+  const { manager } = newJbManager();
+  jbRuntime.setJadibotRuntime({ manager, api, logger, getSock: () => jbMainSock });
+  try {
+    const buyer = '6287700000994@s.whatsapp.net';
+    const order = (await jbPayment.createJbOrder({ type: 'bot', ownerJid: buyer, number: '6287700000994', planId: 'mingguan', method: 'manual', api })).order;
+    db.updateJbOrder(order.id, { bukti: 'image', proofType: 'image', proofPath: 'data/smoke-jadibot/proof-test-53.jpg', proofAt: Date.now() });
+    const ownerCtx = makeCtx(`${config.owner.numbers[0]}@s.whatsapp.net`);
+    ownerCtx.message = {
+      key: { remoteJid: ownerCtx.jid, id: 'confirm-reply-53', fromMe: false },
+      message: {
+        extendedTextMessage: {
+          text: '!jadibotconfirm',
+          contextInfo: { quotedMessage: { conversation: `Order: *${order.id}*\nNomor bot: 6287700000994` } }
+        }
+      }
+    };
+    sent.length = 0;
+    await jbPlugin.onMessage(ownerCtx, { text: '!jadibotconfirm', message: ownerCtx.message });
+    assert.match(lastBody(), /dikonfirmasi dan diaktifkan/);
+    assert.equal(db.getJbOrder(order.id).status, 'PAID');
+
+    // Aktivasi gagal: order dikembalikan ke PENDING agar bisa dikonfirmasi ulang.
+    const order2 = (await jbPayment.createJbOrder({ type: 'bot', ownerJid: buyer, number: '6287700000995', planId: 'mingguan', method: 'manual', api })).order;
+    db.updateJbOrder(order2.id, { bukti: 'image', proofType: 'image', proofPath: 'data/smoke-jadibot/proof-test-53b.jpg', proofAt: Date.now() });
+    const failed = await jbPayment.confirmManualOrder(order2.id, {
+      manager: { activate: async () => ({ ok: false, error: 'Nomor bot ini milik akun lain.' }) },
+      by: 'test'
+    });
+    assert.equal(failed.ok, false);
+    assert.equal(db.getJbOrder(order2.id).status, 'PENDING');
+
+    // Tanpa prefix di chat pribadi dengan ID eksplisit juga diterima.
+    const ownerPlain = makeCtx(`${config.owner.numbers[0]}@s.whatsapp.net`);
+    sent.length = 0;
+    await jbPlugin.onMessage(ownerPlain, { text: `jadibotconfirm ${order2.id.toLowerCase()}`, message: ownerPlain.message });
+    assert.match(lastBody(), /dikonfirmasi dan diaktifkan/);
+    assert.equal(db.getJbOrder(order2.id).status, 'PAID');
   } finally {
     await manager.closeAll();
     jbRuntime.setJadibotRuntime(jbOriginalRuntime);

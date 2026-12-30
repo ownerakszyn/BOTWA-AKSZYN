@@ -25,7 +25,7 @@ import {
   instanceGatewayStatus
 } from './payment.js';
 import { createKeyAttemptLimiter, gatewayStatusDetail, keyGuideText } from './gatewayCommands.js';
-import { buildMenuText, buildMenuItems, paginateMenuItems, buildFeatureListSections, commandGuide } from '../../plugins/menu.js';
+import { buildMenuText, buildMenuItems, paginateMenuItems, buildFeatureListSections, commandGuide, featureMenuText } from '../../plugins/menu.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../../..');
@@ -241,9 +241,10 @@ export function instanceMenuSections({ owner = false, page = 0 } = {}) {
 
 // Kirim menu instance dengan tampilan yang sama seperti bot utama: kartu teks,
 // gambar header menu, dan list single select berhalaman.
-function sendInstanceMenu({ record, message, reply, sendList, now, owner, page = 0 }) {
+async function sendInstanceMenu({ record, message, reply, sendList, now, owner, page = 0 }) {
   const isGroup = String(message?.key?.remoteJid || '').endsWith('@g.us');
   const senderNumber = digitsOf(message?.key?.participant || message?.key?.remoteJid || '');
+  const prefix = record.prefix || config.jadibot?.prefix || '!';
   const menu = instanceMenuSections({ owner, page });
   const body = instanceMenuText(record, now, {
     owner,
@@ -255,7 +256,7 @@ function sendInstanceMenu({ record, message, reply, sendList, now, owner, page =
   });
   const image = loadMenuImage();
   if (typeof sendList === 'function') {
-    return sendList({
+    const sent = await sendList({
       image,
       title: config.menu?.title || '🛍️ MENU UTAMA',
       body,
@@ -263,14 +264,21 @@ function sendInstanceMenu({ record, message, reply, sendList, now, owner, page =
       buttonText: config.menu?.buttonText || 'Buka Menu',
       sections: menu.sections
     });
+    // Semua fitur juga dikirim sebagai teks agar terbaca tanpa membuka sublist.
+    await reply(
+      `*╭─〔 🛍️ ${config.bot.name.toUpperCase()} — SEMUA FITUR 〕*\n\n` +
+        featureMenuText({ prefix, all: true, compact: true })
+    );
+    return sent;
   }
   // Fallback teks: tetap memuat kata "Perintah" agar tes lama tetap valid.
   const lines = menu.sections.flatMap((section) =>
     section.rows.map((row) => `• ${row.title} — ${row.description}`)
   );
   const fallback = `${body}\n\n*Daftar Perintah/Menu:*\n${lines.join('\n')}`;
-  if (image) return reply({ image, caption: fallback });
-  return reply(fallback);
+  if (image) await reply({ image, caption: fallback });
+  else await reply(fallback);
+  return true;
 }
 
 async function sendInstanceFeatureList({ groupKey, page = 0, owner = false, reply, sendList }) {
@@ -401,7 +409,10 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
       const page = Number(id.split(':')[2]) || 0;
       return Promise.resolve(sendInstanceMenu({ record, message, reply, sendList, now, owner: isOwner, page })).then(() => true);
     }
-    if (id === 'menu:grouphelp') return sendInstanceFeatureList({ groupKey: 'group', owner: isOwner, reply, sendList });
+    if (id === 'menu:grouphelp') {
+      reply(featureMenuText({ prefix, all: true, compact: true }));
+      return true;
+    }
     if (id === 'menu:ownerhelp') return sendInstanceFeatureList({ groupKey: 'owner', owner: isOwner, reply, sendList });
     if (id.startsWith('menu:features:')) {
       const [, , key, page] = id.split(':');
