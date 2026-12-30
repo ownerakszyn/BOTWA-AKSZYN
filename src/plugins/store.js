@@ -1,5 +1,5 @@
 import config from '../../config.js';
-import { formatRupiah, footerText, sendLongText, sendTextWithButtons, truncate } from '../helpers.js';
+import { formatRupiah, footerText, sendLongText, sendTextWithButtons, truncate, userJidOf } from '../helpers.js';
 import { getSession, setSession, updateSession, clearSession } from '../state.js';
 import { toUserMessage } from '../errors.js';
 import {
@@ -33,7 +33,7 @@ import { unwrapData, isNotFoundError } from '../sekalipay.js';
 import db from '../db.js';
 
 const ORDER_KEY = (jid) => orderKey(jid);
-const VALIDATED_KEY = (jid) => `validated:${jid}`;
+const VALIDATED_KEY = (jid, itemId) => `validated:${jid}:${itemId}`;
 const CANCEL_TEXT = /^(batal|cancel|batalkan)$/i;
 const MENU_TEXTS = new Set(['menu', 'start', 'mulai']);
 const RETRY_CODES = new Set(['TIMEOUT', 'NETWORK_ERROR', 'HTTP_5XX', 'INTERNAL_SERVER_ERROR']);
@@ -103,7 +103,7 @@ export default {
       return true;
     }
 
-    const key = ORDER_KEY(ctx.jid);
+    const key = ORDER_KEY(userJidOf(ctx));
     const order = getSession(key);
     if (!order) return false;
 
@@ -162,13 +162,13 @@ export default {
 
   // Dipanggil saat user mengetik menu di tengah flow order: lepas lock & hapus state.
   async cancelForMenu(ctx) {
-    const key = ORDER_KEY(ctx.jid);
+    const key = ORDER_KEY(userJidOf(ctx));
     const order = getSession(key);
     if (!order) return;
     await releaseLock(ctx.api, order);
-    db.cancelPendingPurchasesForJid(ctx.jid);
+    db.cancelPendingPurchasesForJid(userJidOf(ctx));
     if (order.step === 'manual_waiting_payment') {
-      await cancelManualOrder(ctx.jid, order.manualOrderId || order.refId);
+      await cancelManualOrder(userJidOf(ctx), order.manualOrderId || order.refId);
     }
     clearSession(key);
   },
@@ -284,7 +284,7 @@ export default {
     }
 
     if (id === 'store:back') {
-      const key = ORDER_KEY(ctx.jid);
+      const key = ORDER_KEY(userJidOf(ctx));
       const order = getSession(key);
       if (!order || order.submitting) return true;
       order.step = 'confirm';
@@ -294,7 +294,7 @@ export default {
     }
 
     if (id === 'store:skip') {
-      const key = ORDER_KEY(ctx.jid);
+      const key = ORDER_KEY(userJidOf(ctx));
       const order = getSession(key);
       if (!order || !order.step) return true;
       const next = findNextFieldStep(order.row, order);
@@ -307,7 +307,7 @@ export default {
     }
 
     if (id === 'store:recheck' || id === 'store:retry') {
-      const key = ORDER_KEY(ctx.jid);
+      const key = ORDER_KEY(userJidOf(ctx));
       const order = getSession(key);
       if (!order) {
         await ctx.sendText('Sesi order sudah berakhir. Ketik *menu* untuk mulai lagi.');
@@ -841,7 +841,7 @@ async function showProduct(ctx, itemId) {
     }
 
     const outOfStock = row.stock !== null && row.stock !== undefined && Number(row.stock) <= 0;
-    const fav = db.isFavorite(ctx.jid, row.id);
+    const fav = db.isFavorite(userJidOf(ctx), row.id);
     const info = getItemInfo(row);
     const lines = [
       `*${row.displayName}*`,
@@ -882,7 +882,7 @@ async function showProduct(ctx, itemId) {
 async function showFavorites(ctx) {
   try {
     const items = await ctx.api.items();
-    const favorites = db.listFavorites(ctx.jid);
+    const favorites = db.listFavorites(userJidOf(ctx));
     const list = favorites
       .map((id) => items.find((row) => String(row.id) === String(id)))
       .filter(Boolean);
@@ -915,7 +915,7 @@ async function showFavorites(ctx) {
 async function toggleFavorite(ctx, itemId) {
   try {
     const row = await findItem(ctx, itemId);
-    const added = db.toggleFavorite(ctx.jid, itemId);
+    const added = db.toggleFavorite(userJidOf(ctx), itemId);
     await ctx.sendButtons({
       title: added ? '⭐ Ditambahkan ke Favorit' : '💔 Dihapus dari Favorit',
       body: row ? row.displayName : 'Produk',
@@ -958,7 +958,7 @@ async function startBuy(ctx, itemId) {
       return;
     }
 
-    const validated = getSession(VALIDATED_KEY(ctx.jid));
+    const validated = getSession(VALIDATED_KEY(userJidOf(ctx), row.id));
     const matched = validated && String(validated.itemId) === String(row.id) ? validated : null;
 
     // Simpan pilihan game & region ikut sesi order supaya tidak tertukar saat checkout.
@@ -1009,10 +1009,10 @@ async function startBuy(ctx, itemId) {
     }
 
     // Bersihkan sisa lock dari order sebelumnya (jika ada).
-    const previous = getSession(ORDER_KEY(ctx.jid));
+    const previous = getSession(ORDER_KEY(userJidOf(ctx)));
     if (previous?.lockToken) await releaseLock(ctx.api, previous);
 
-    setSession(ORDER_KEY(ctx.jid), order);
+    setSession(ORDER_KEY(userJidOf(ctx)), order);
     await continueOrder(ctx, order);
   } catch (error) {
     ctx.logger?.warn?.({ code: error.code, status: error.status }, 'Gagal memilih produk');
@@ -1021,7 +1021,7 @@ async function startBuy(ctx, itemId) {
 }
 
 async function continueOrder(ctx, order) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   const row = order.row;
   const next = findNextFieldStep(row, order);
 
@@ -1091,14 +1091,14 @@ async function promptField(ctx, row, step, order, req) {
 }
 
 async function skipField(ctx, order, step) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   order.skippedFields = { ...(order.skippedFields || {}), [step.key]: true };
   updateSession(key, { skippedFields: order.skippedFields });
   await continueOrder(ctx, order);
 }
 
 async function handleInput(ctx, order, input) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
 
   if (order.step === 'quantity') {
     const value = String(input).trim();
@@ -1152,7 +1152,7 @@ async function handleInput(ctx, order, input) {
 }
 
 async function changeQuantity(ctx, order, quantity) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   if (!Number.isInteger(quantity) || quantity < 1 || quantity > config.store.maxQuantity) {
     await ctx.sendText(`Jumlah harus 1 - ${config.store.maxQuantity}.`);
     return;
@@ -1166,7 +1166,7 @@ async function changeQuantity(ctx, order, quantity) {
 }
 
 async function askQuantity(ctx) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   const order = getSession(key);
   if (!order) {
     await ctx.sendText('Tidak ada order aktif. Ketik *menu* untuk mulai.');
@@ -1196,7 +1196,7 @@ async function askQuantity(ctx) {
 }
 
 async function fetchInquiry(ctx, order, req) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   const target = order.fields?.target ?? order.target;
   try {
     const response = await ctx.api.inquiry({ itemId: order.row.id, target });
@@ -1272,7 +1272,7 @@ async function fetchInquiry(ctx, order, req) {
 }
 
 async function sendSummary(ctx, order) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   const row = order.row;
   const req = getFormRequirements(row);
   order.submitting = false;
@@ -1385,7 +1385,7 @@ async function sendSummary(ctx, order) {
 
 // Dipanggil plugin payment setelah user memilih metode Otomatis (saldo reseller).
 async function processAutoOrder(ctx, order) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   const fresh = getSession(key) || order;
   if (fresh.submitting) {
     await ctx.sendText('Order sedang diproses, mohon tunggu...');
@@ -1416,7 +1416,7 @@ async function finalizeSuccess(ctx, key, order, result) {
 
   db.addOrder({
     refId,
-    jid: ctx.jid,
+    jid: userJidOf(ctx),
     itemId: order.row.id,
     itemName: order.row.displayName,
     price: order.price,
@@ -1565,7 +1565,7 @@ async function handleOrderFailure(ctx, key, order, error) {
 }
 
 async function cancelOrder(ctx) {
-  const key = ORDER_KEY(ctx.jid);
+  const key = ORDER_KEY(userJidOf(ctx));
   const order = getSession(key);
 
   if (!order) {
@@ -1586,9 +1586,9 @@ async function cancelOrder(ctx) {
   await releaseLock(ctx.api, order);
   // Record pembayaran pending TIDAK dihapus: ditandai cancel_requested dan tetap
   // dipolling untuk rekonsiliasi. Jika ternyata sudah dibayar, order diproses/dieskalasi.
-  db.cancelPendingPurchasesForJid(ctx.jid);
+  db.cancelPendingPurchasesForJid(userJidOf(ctx));
   if (order.step === 'manual_waiting_payment' || order.step === 'manual_waiting_approval') {
-    await cancelManualOrder(ctx.jid, order.manualOrderId || order.refId);
+    await cancelManualOrder(userJidOf(ctx), order.manualOrderId || order.refId);
   }
   clearSession(key);
 

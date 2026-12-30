@@ -1,5 +1,6 @@
 import config from '../../config.js';
 import db from '../db.js';
+import { userJidOf } from '../helpers.js';
 import { groupCommandPrefixes } from '../services/groupStore.js';
 import { renderQrPng } from '../services/qrImage.js';
 import {
@@ -83,18 +84,18 @@ function stopPomodoro(jid) {
 }
 
 function startPomodoro(ctx, minutes, label) {
-  stopPomodoro(ctx.jid);
+  stopPomodoro(userJidOf(ctx));
   const timer = setTimeout(async () => {
-    pomodoroTimers.delete(ctx.jid);
+    pomodoroTimers.delete(userJidOf(ctx));
     try {
       const text = `⏰ *Pomodoro selesai!*${label ? `\n${label}` : ''}\nIstirahat sebentar, lalu lanjut lagi.`;
-      await ctx.sock.sendMessage(ctx.jid, { text });
+      await ctx.sock.sendMessage(userJidOf(ctx), { text });
     } catch (error) {
       ctx.logger?.warn?.({ error: error.message }, 'akszyn: gagal kirim notifikasi pomodoro');
     }
   }, minutes * 60_000);
   timer.unref?.();
-  pomodoroTimers.set(ctx.jid, timer);
+  pomodoroTimers.set(userJidOf(ctx), timer);
 }
 
 function formatDuration(minutes) {
@@ -268,12 +269,12 @@ export default {
       if (cmd === 'pomodoro') {
         const sub = (args[0] || '').toLowerCase();
         if (sub === 'off' || sub === 'stop' || sub === 'batal') {
-          const stopped = stopPomodoro(ctx.jid);
+          const stopped = stopPomodoro(userJidOf(ctx));
           await ctx.sendText(stopped ? '⏹️ Pomodoro dihentikan.' : 'ℹ️ Tidak ada pomodoro yang berjalan.');
           return true;
         }
         if (sub === 'status' || sub === 'cek') {
-          const active = pomodoroTimers.has(ctx.jid);
+          const active = pomodoroTimers.has(userJidOf(ctx));
           await ctx.sendText(active ? '⏳ Pomodoro sedang berjalan di chat ini.' : 'ℹ️ Tidak ada pomodoro yang berjalan.');
           return true;
         }
@@ -298,7 +299,7 @@ export default {
       if (cmd === 'todo') {
         const sub = (args[0] || '').toLowerCase();
         const rest = body.slice((args[0] || '').length).trim();
-        const list = getTodo(ctx.jid);
+        const list = getTodo(userJidOf(ctx));
 
         if (!sub || sub === 'list') {
           if (!list.length) {
@@ -320,7 +321,7 @@ export default {
             return true;
           }
           list.push(rest.slice(0, 120));
-          saveTodo(ctx.jid, list);
+          saveTodo(userJidOf(ctx), list);
           await ctx.sendText(`✅ Tugas ditambahkan (${list.length}/${TODO_LIMIT}).`);
           return true;
         }
@@ -332,13 +333,13 @@ export default {
             return true;
           }
           const [removed] = list.splice(index - 1, 1);
-          saveTodo(ctx.jid, list);
+          saveTodo(userJidOf(ctx), list);
           await ctx.sendText(`${sub === 'done' ? '✅ Selesai' : '🗑️ Dihapus'}: *${removed}*`);
           return true;
         }
 
         if (sub === 'clear' || sub === 'reset') {
-          saveTodo(ctx.jid, []);
+          saveTodo(userJidOf(ctx), []);
           await ctx.sendText('🧹 Todo dikosongkan.');
           return true;
         }

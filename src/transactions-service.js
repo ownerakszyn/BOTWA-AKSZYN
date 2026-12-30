@@ -1,4 +1,4 @@
-import { isOwner } from './helpers.js';
+import { isOwner, userJidOf } from './helpers.js';
 import { unwrapData } from './sekalipay.js';
 import { isOrderTerminal, isTopupTerminal } from './order.js';
 import db from './db.js';
@@ -7,7 +7,7 @@ import db from './db.js';
 export function ownershipAllowed(ctx, record) {
   if (isOwner(ctx)) return true;
   if (!record) return false;
-  return record.jid === ctx.jid;
+  return record.jid === userJidOf(ctx);
 }
 
 // Sinkronkan status transaksi terbaru ke database lokal.

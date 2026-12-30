@@ -111,6 +111,15 @@ const parseJadibotPlans = (raw) => {
   }
 };
 
+// Flag plugin bisa dimatikan lewat env FEATURE_<NAMA>_ENABLED=false.
+// Contoh: FEATURE_STORE_ENABLED=false, FEATURE_AUTO_REPLY_ENABLED=false.
+const featureFlag = (name) => {
+  const key = `FEATURE_${name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase()}_ENABLED`;
+  return process.env[key] !== 'false';
+};
+
+const customerTopupEnabled = (process.env.CUSTOMER_TOPUP_ENABLED ?? process.env.TOPUP_ENABLED) !== 'false';
+
 const config = {
   // API key layanan pihak ketiga. Jangan tulis key langsung di file ini.
   // Isi lewat .env: VAMX_API_KEY=...
@@ -148,36 +157,36 @@ const config = {
     numbers: splitNumbers(process.env.OWNER_NUMBERS || '')
   },
 
-  // Flag fitur. Set false untuk menonaktifkan plugin tanpa menghapus file.
+  // Flag fitur. Matikan lewat env FEATURE_<NAMA>_ENABLED=false tanpa menghapus file.
   features: {
-    menu: true,
-    qc: true,
-    owner: true,
-    store: true,
-    validation: true,
-    topup: true,
-    payment: true,
-    manualPayment: true,
-    transactions: true,
-    balance: true,
-    admin: true,
-    autoReply: true,
-    rvo: true,
-    example: true,
-    groupAdmin: true,
-    groupGuard: true,
-    groupTools: true,
-    groupWelcome: true,
-    groupSecurity: true,
-    channel: true,
-    ownerTools: true,
-    tools: true,
-    sticker: true,
-    vamx: true,
-    entertainment: true,
-    rental: true,
-    jpm: true,
-    jadibot: true
+    menu: featureFlag('menu'),
+    qc: featureFlag('qc'),
+    owner: featureFlag('owner'),
+    store: featureFlag('store'),
+    validation: featureFlag('validation'),
+    topup: featureFlag('topup'),
+    payment: featureFlag('payment'),
+    manualPayment: featureFlag('manualPayment'),
+    transactions: featureFlag('transactions'),
+    balance: featureFlag('balance'),
+    admin: featureFlag('admin'),
+    autoReply: featureFlag('autoReply'),
+    rvo: featureFlag('rvo'),
+    example: featureFlag('example'),
+    groupAdmin: featureFlag('groupAdmin'),
+    groupGuard: featureFlag('groupGuard'),
+    groupTools: featureFlag('groupTools'),
+    groupWelcome: featureFlag('groupWelcome'),
+    groupSecurity: featureFlag('groupSecurity'),
+    channel: featureFlag('channel'),
+    ownerTools: featureFlag('ownerTools'),
+    tools: featureFlag('tools'),
+    sticker: featureFlag('sticker'),
+    vamx: featureFlag('vamx'),
+    entertainment: featureFlag('entertainment'),
+    rental: featureFlag('rental'),
+    jpm: featureFlag('jpm'),
+    jadibot: featureFlag('jadibot')
   },
 
   // Broadcast owner ke semua grup (JPM). Jeda menjaga agar akun tidak cepat diblokir.
@@ -327,7 +336,6 @@ const config = {
   // Alur pembayaran otomatis (saldo reseller / top up pelanggan) dan manual (approval owner).
   payment: {
     enabled: process.env.PAYMENT_ENABLED !== 'false',
-    topupEnabled: process.env.TOPUP_ENABLED !== 'false',
 
     // auto = potong saldo/order otomatis; manual = tunggu konfirmasi owner.
     modes: ['auto', 'manual'],
@@ -343,7 +351,8 @@ const config = {
       checkBalanceBeforeOrder: process.env.CHECK_BALANCE_BEFORE_ORDER !== 'false',
       resumeOrderAfterTopup: process.env.RESUME_ORDER_AFTER_TOPUP !== 'false',
       customerTopup: {
-        enabled: process.env.CUSTOMER_TOPUP_ENABLED !== 'false',
+        // TOPUP_ENABLED tetap diterima sebagai nama lama dari CUSTOMER_TOPUP_ENABLED.
+        enabled: customerTopupEnabled,
         defaultChannel: process.env.CUSTOMER_TOPUP_CHANNEL || 'QRIS_CUSTOM',
         allowChannelSelection: process.env.CUSTOMER_TOPUP_ALLOW_SELECTION !== 'false',
         // Tidak dipakai lagi: request amount = nominal saldo, biaya channel ditambahkan SekaliPay.
@@ -371,6 +380,9 @@ const config = {
     // Mendukung verifikasi signature HMAC-SHA256 dan idempotency per event ID.
     webhook: {
       enabled: process.env.PAYMENT_WEBHOOK_ENABLED === 'true',
+      // Default semua interface agar deployment langsung tetap jalan.
+      // Isi PAYMENT_WEBHOOK_HOST=127.0.0.1 bila webhook hanya lewat reverse proxy lokal.
+      host: process.env.PAYMENT_WEBHOOK_HOST || '0.0.0.0',
       port: toNumber(process.env.PAYMENT_WEBHOOK_PORT, 3000),
       path: process.env.PAYMENT_WEBHOOK_PATH || '/webhooks/payment',
       secret: process.env.PAYMENT_WEBHOOK_SECRET || '',

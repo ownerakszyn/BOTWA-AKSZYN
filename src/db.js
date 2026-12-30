@@ -22,14 +22,35 @@ const emptyData = () => ({
   jbOrders: {},
   jbStoreProducts: {},
   jbStoreOrders: {},
-  jbTrials: {}
+  jbTrials: {},
+  creditMutations: {}
 });
 
 function load() {
+  if (!fs.existsSync(filePath)) return emptyData();
+  let parsed;
   try {
-    if (!fs.existsSync(filePath)) return emptyData();
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return {
+    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Isi database bukan objek JSON.');
+    }
+  } catch (error) {
+    // File rusak disalin dulu lalu startup dihentikan agar data tidak tertimpa kosong.
+    const corruptPath = `${filePath}.corrupt-${Date.now()}`;
+    try {
+      fs.copyFileSync(filePath, corruptPath);
+    } catch {
+      // Tetap hentikan start walau salinan gagal dibuat.
+    }
+    console.error(
+      `Gagal membaca database (${filePath}): ${error.message}. Salinan file rusak: ${corruptPath}. Bot dihentikan agar data tidak tertimpa.`
+    );
+    throw Object.assign(new Error('Database rusak; perbaiki atau pulihkan dari backup.'), {
+      code: 'DATABASE_CORRUPT',
+      corruptPath
+    });
+  }
+  return {
       users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
       orders: parsed.orders && typeof parsed.orders === 'object' ? parsed.orders : {},
       topups: parsed.topups && typeof parsed.topups === 'object' ? parsed.topups : {},
@@ -47,12 +68,10 @@ function load() {
       jbStoreProducts:
         parsed.jbStoreProducts && typeof parsed.jbStoreProducts === 'object' ? parsed.jbStoreProducts : {},
       jbStoreOrders: parsed.jbStoreOrders && typeof parsed.jbStoreOrders === 'object' ? parsed.jbStoreOrders : {},
-      jbTrials: parsed.jbTrials && typeof parsed.jbTrials === 'object' ? parsed.jbTrials : {}
-    };
-  } catch (error) {
-    console.error(`Gagal membaca database (${filePath}): ${error.message}. Mulai dengan data kosong.`);
-    return emptyData();
-  }
+      jbTrials: parsed.jbTrials && typeof parsed.jbTrials === 'object' ? parsed.jbTrials : {},
+      creditMutations:
+        parsed.creditMutations && typeof parsed.creditMutations === 'object' ? parsed.creditMutations : {}
+  };
 }
 
 let data = load();
@@ -69,6 +88,85 @@ export function flushDatabase() {
   } catch (error) {
     console.error(`Gagal menyimpan database: ${error.message}`);
   }
+}
+
+// Status pembayaran penting langsung ditulis sinkron agar tidak hilang saat crash.
+const CRITICAL_STATUSES = new Set([
+  'paid',
+  'completed',
+  'approved',
+  'rejected',
+  'failed',
+  'expired',
+  'canceled',
+  'cancelled',
+  'refunded',
+  'refunded_manual',
+  'paid_order_failed',
+  'paid_but_insufficient'
+]);
+
+function persistIfCritical(patch) {
+  if (patch && CRITICAL_STATUSES.has(String(patch.status || '').toLowerCase())) flushDatabase();
+}
+
+/** Kunci satu proses bot per folder database agar dua instance tidak saling menimpa. */
+export function acquireProcessLock({ lockPath = path.join(path.dirname(filePath), 'bot.lock'), pid = process.pid } = {}) {
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  const writeLock = () => fs.writeFileSync(lockPath, String(pid), { flag: 'wx', mode: 0o600 });
+  const alive = (ownerPid) => {
+    if (!ownerPid) return false;
+    try {
+      process.kill(ownerPid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
+    }
+  };
+  // Proses lain bisa sudah membuat file lock tetapi belum selesai menulis PID.
+  const readOwnerPid = () => {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const raw = String(fs.readFileSync(lockPath, 'utf8')).trim();
+      if (raw) return Number(raw);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+    return 0;
+  };
+  try {
+    writeLock();
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    let ownerPid = 0;
+    try {
+      ownerPid = readOwnerPid();
+    } catch (readError) {
+      // Lock dilepas proses lain tepat saat dibaca.
+      if (readError.code !== 'ENOENT') throw readError;
+    }
+    if (ownerPid && ownerPid !== pid && alive(ownerPid)) {
+      throw Object.assign(new Error(`Bot lain sedang berjalan (PID ${ownerPid}). Hentikan dulu sebelum start ulang.`), {
+        code: 'BOT_ALREADY_RUNNING',
+        ownerPid
+      });
+    }
+    // Lock basi dari proses yang sudah mati: hapus lalu pasang lagi.
+    fs.rmSync(lockPath, { force: true });
+    writeLock();
+  }
+  const lock = {
+    lockPath,
+    pid,
+    release() {
+      try {
+        if (fs.existsSync(lockPath) && String(fs.readFileSync(lockPath, 'utf8')).trim() === String(pid)) {
+          fs.rmSync(lockPath, { force: true });
+        }
+      } catch {
+        // abaikan
+      }
+    }
+  };
+  return lock;
 }
 
 function scheduleSave() {
@@ -96,9 +194,11 @@ function ensureUser(jid) {
 const db = {
   // ---------- Users ----------
   touchUser(jid) {
+    const isNew = !data.users[jid];
     const user = ensureUser(jid);
     user.lastSeenAt = Date.now();
-    scheduleSave();
+    // Hanya user baru yang memicu simpan; pesan berikutnya tidak menulis DB tiap kali.
+    if (isNew) scheduleSave();
     return user;
   },
 
@@ -218,6 +318,7 @@ const db = {
     if (!record) return null;
     Object.assign(record, patch, { updatedAt: Date.now() });
     scheduleSave();
+    persistIfCritical(patch);
     return record;
   },
 
@@ -255,6 +356,7 @@ const db = {
     if (!record) return null;
     Object.assign(record, patch, { updatedAt: Date.now() });
     scheduleSave();
+    persistIfCritical(patch);
     return record;
   },
 
@@ -290,6 +392,7 @@ const db = {
     if (!record) return null;
     Object.assign(record, patch, { updatedAt: Date.now() });
     scheduleSave();
+    persistIfCritical(patch);
     return record;
   },
 
@@ -306,6 +409,7 @@ const db = {
     if (!data.pendingPurchases[id]) return false;
     delete data.pendingPurchases[id];
     scheduleSave();
+    flushDatabase();
     return true;
   },
 
@@ -570,6 +674,19 @@ const db = {
     else data.settings[name] = value;
     scheduleSave();
     return value;
+  },
+
+  // ---------- Catatan mutasi manual (kredit/refund oleh owner) ----------
+  addCreditMutation(record = {}) {
+    const id = `CM-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    data.creditMutations[id] = { ...record, id, createdAt: Date.now() };
+    scheduleSave();
+    flushDatabase();
+    return data.creditMutations[id];
+  },
+
+  listCreditMutations() {
+    return Object.values(data.creditMutations || {}).sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
   },
 
   // ---------- Stats ----------

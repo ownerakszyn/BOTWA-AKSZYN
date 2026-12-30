@@ -26,7 +26,7 @@ PaymentGateway:
 
 Implementasi saat ini: gateway saldo bawaan (memakai `POST /v1/balance` dan `GET /v1/trx/{ref_id}`). Untuk pelanggan yang membayar langsung ke merchant (QRIS/e-wallet tanpa saldo reseller), buat adapter baru (Midtrans/Xendit/Duitku) dengan interface yang sama dan daftarkan di `getPaymentGateway()`.
 
-Webhook opsional (`PAYMENT_WEBHOOK_ENABLED=true`, `PAYMENT_WEBHOOK_PORT`, `PAYMENT_WEBHOOK_PATH`, `PAYMENT_WEBHOOK_SECRET`) berjalan sebagai server HTTP kecil di `src/index.js`:
+Webhook opsional (`PAYMENT_WEBHOOK_ENABLED=true`, `PAYMENT_WEBHOOK_HOST`, `PAYMENT_WEBHOOK_PORT`, `PAYMENT_WEBHOOK_PATH`, `PAYMENT_WEBHOOK_SECRET`) berjalan sebagai server HTTP kecil di `src/index.js` (host default `0.0.0.0`; isi `127.0.0.1` bila lewat reverse proxy lokal):
 
 - Signature: HMAC-SHA256 atas body mentah, dikirim di header `PAYMENT_WEBHOOK_SIGNATURE_HEADER` (default `x-signature`), format `<hex>` atau `sha256=<hex>`.
 - Idempotency: event ID disimpan di `data/db.json` (`webhookEvents`); event yang sama diabaikan aman saat retry.
@@ -78,7 +78,7 @@ Order manual dan tagihan pending disimpan di `data/db.json`
 Lihat `.env.example`: `CUSTOMER_TOPUP_*`,
 `MANUAL_DEDUCT_AFTER_APPROVAL`, `MANUAL_PAYMENT_INSTRUCTIONS`,
 `PAYMENT_POLL_INTERVAL_MS`, `PAYMENT_POLL_TIMEOUT_MS`,
-`PAYMENT_WEBHOOK_ENABLED`, `PAYMENT_WEBHOOK_PORT`, `PAYMENT_WEBHOOK_PATH`,
+`PAYMENT_WEBHOOK_ENABLED`, `PAYMENT_WEBHOOK_HOST`, `PAYMENT_WEBHOOK_PORT`, `PAYMENT_WEBHOOK_PATH`,
 `PAYMENT_WEBHOOK_SECRET`, `PAYMENT_WEBHOOK_SIGNATURE_HEADER`, dan lainnya.
 
 ## Batasan yang perlu dikonfirmasi ke API

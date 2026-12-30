@@ -189,7 +189,13 @@ export async function handleWebhook({ payload, signature, api, sock = null, logg
 
   if (PAID_STATUSES.has(event.status)) {
     const paymentService = await import('./paymentService.js');
-    await paymentService.handlePaid(record, event.data, { api, sock, logger });
+    try {
+      await paymentService.handlePaid(record, event.data, { api, sock, logger });
+    } catch (error) {
+      // Lepas tanda event agar retry gateway dengan event ID sama tetap diproses.
+      db.unmarkWebhookEvent(event.eventId);
+      throw error;
+    }
     return { ok: true, handled: 'paid', eventId: event.eventId, refId: event.refId };
   }
 

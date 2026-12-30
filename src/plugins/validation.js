@@ -1,10 +1,10 @@
 import config from '../../config.js';
 import { getSession, setSession, updateSession, clearSession } from '../state.js';
 import { toUserMessage, isValidationInputError } from '../errors.js';
-import { truncate } from '../helpers.js';
+import { truncate, userJidOf } from '../helpers.js';
 
 const keyFor = (jid) => `validate:${jid}`;
-const validatedKeyFor = (jid) => `validated:${jid}`;
+const validatedKeyFor = (jid, itemId) => `validated:${jid}:${itemId}`;
 
 const CANCEL_TEXT = /^(batal|cancel|batalkan)$/i;
 
@@ -16,7 +16,7 @@ export default {
     const id = interaction.id;
 
     if (id === 'validate:cancel') {
-      clearSession(keyFor(ctx.jid));
+      clearSession(keyFor(userJidOf(ctx)));
       await ctx.sendText('Cek ID dibatalkan.');
       return true;
     }
@@ -36,7 +36,7 @@ export default {
     }
 
     const req = getValidationLabels(row);
-    setSession(keyFor(ctx.jid), {
+    setSession(keyFor(userJidOf(ctx)), {
       step: 'customer_id',
       itemId: String(row.id),
       customerId: '',
@@ -55,7 +55,7 @@ export default {
   },
 
   async onMessage(ctx, { text }) {
-    const key = keyFor(ctx.jid);
+    const key = keyFor(userJidOf(ctx));
     const session = getSession(key);
     if (!session) return false;
 
@@ -133,7 +133,7 @@ async function submitValidation(ctx, key, session) {
     const region = data.region ? `${data.region}${data.region_code ? ` (${data.region_code})` : ''}` : '-';
 
     // Simpan hasil untuk dipakai saat order (prefill target & zone).
-    setSession(validatedKeyFor(ctx.jid), {
+    setSession(validatedKeyFor(userJidOf(ctx), session.itemId), {
       itemId: String(session.itemId),
       customerId: session.customerId,
       zoneId: session.zoneId || '',

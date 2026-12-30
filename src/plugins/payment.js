@@ -1,6 +1,6 @@
 import config from '../../config.js';
 import { getSession, updateSession } from '../state.js';
-import { isOwner, sendLongText, footerText } from '../helpers.js';
+import { isOwner, sendLongText, footerText, userJidOf } from '../helpers.js';
 import { toUserMessage } from '../errors.js';
 import { formatTopup as formatTopupText } from '../order.js';
 import { getFormRequirements } from '../services/catalogForm.js';
@@ -104,7 +104,7 @@ export default {
 };
 
 async function handleAuto(ctx) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const order = getSession(key);
 
   if (!order || order.submitting) {
@@ -180,7 +180,7 @@ async function handleAuto(ctx) {
 }
 
 async function handleManual(ctx) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const order = getSession(key);
 
   if (!order) {
@@ -208,7 +208,7 @@ async function handleManual(ctx) {
 }
 
 async function handleChannelSelect(ctx, service) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const order = getSession(key);
   if (!order || !CHANNEL_STEPS.has(order.step)) {
     await ctx.sendText('Sesi pembayaran sudah berakhir. Ketik *menu* untuk mulai lagi.');
@@ -218,7 +218,7 @@ async function handleChannelSelect(ctx, service) {
 }
 
 async function handleRetry(ctx) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const order = getSession(key);
   if (!order) {
     await ctx.sendText('Sesi order sudah berakhir. Ketik *menu* untuk mulai lagi.');
@@ -244,7 +244,7 @@ async function handleRetry(ctx) {
 }
 
 async function handleAddInvoice(ctx) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const order = getSession(key);
   if (!order) {
     await ctx.sendText('Sesi order sudah berakhir. Ketik *menu* untuk mulai lagi.');
@@ -258,7 +258,7 @@ async function handleAddInvoice(ctx) {
 }
 
 async function handleResumeUncertain(ctx) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const order = getSession(key);
   if (!order || order.step !== 'order_uncertain' || !order.orderRefId) {
     await ctx.sendText('Tidak ada order yang menunggu pengecekan. Ketik *menu* untuk mulai.');

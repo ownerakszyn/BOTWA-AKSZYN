@@ -8,11 +8,12 @@ import {
   sendButtons,
   sendList,
   sendTextWithButtons,
-  truncate
+  truncate,
+  userJidOf
 } from '../helpers.js';
 import { unwrapData, isNotFoundError } from '../sekalipay.js';
 import { toUserMessage } from '../errors.js';
-import { estimateTotal, formatTopup, formatTransaction, isOrderTerminal, isTopupTerminal } from '../order.js';
+import { estimateTotal, formatTopup, formatTransaction, getRequirements, isOrderTerminal, isTopupTerminal } from '../order.js';
 import { estimateInvoiceAmount } from './catalogForm.js';
 import { renderQrPng } from './qrImage.js';
 import { orderFromSnapshot, orderSnapshot, submitOrder } from './orderService.js';
@@ -31,6 +32,8 @@ let pollTimer = null;
 let polling = false;
 
 const TERMINAL_PAID = new Set(['paid', 'completed', 'success', 'succeeded']);
+// Batas waktu kredit dari pembayaran yang belum bisa diproses jadi order (30 hari).
+const CREDIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const TERMINAL_FAILED = new Set(['failed', 'canceled', 'cancelled', 'refunded', 'expired']);
 const lower = (value) => String(value ?? '').toLowerCase();
 
@@ -216,7 +219,7 @@ export async function fetchActiveChannels(api) {
 
 export async function showChannelPicker(ctx, order, flow) {
   rememberRuntime(ctx);
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   order.paymentMode = 'auto';
   order.paymentFlow = flow;
   order.orderPrice = Number(order.orderPrice ?? estimateTotal(order.row, order));
@@ -283,7 +286,7 @@ export async function showChannelPicker(ctx, order, flow) {
  */
 export async function offerResellerTopup(ctx, order, { balance } = {}) {
   rememberRuntime(ctx);
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const orderPrice = Number(order.orderPrice ?? estimateTotal(order.row, order));
 
   let currentBalance = Number.isFinite(Number(balance)) ? Number(balance) : null;
@@ -332,9 +335,56 @@ export async function startCustomerTopup(ctx, order) {
   return showChannelPicker(ctx, order, 'customer_topup');
 }
 
+/**
+ * Ambil harga final item dari gateway untuk pengecekan sebelum membuat tagihan.
+ * Aman untuk varian (pakai id varian, tolak bila id detail berbeda) dan open denom
+ * (minta harga dengan provider_qty, tanpa mengalikan qty dua kali).
+ */
+async function fetchFinalOrderPrice(ctx, order = {}) {
+  if (typeof ctx.api?.itemDetail !== 'function' || !order.row) return null;
+  const row = order.row;
+  const itemId = row.variantId ?? row.itemId ?? row.id;
+  if (itemId === undefined || itemId === null || itemId === '') return null;
+  const req = getRequirements(row);
+  const providerQty = Number(order.fields?.provider_qty ?? order.providerQty ?? 0);
+  // Open denom: harga bergantung pada nominal, jadi lewati cek bila nominal belum diisi.
+  if (req.openDenom && (!Number.isFinite(providerQty) || providerQty <= 0)) return null;
+
+  let detail;
+  try {
+    detail = unwrapData(
+      await ctx.api.itemDetail(itemId, {
+        quantity: 1,
+        ...(req.openDenom ? { providerQty } : {})
+      })
+    );
+  } catch {
+    return null;
+  }
+  if (!detail || typeof detail !== 'object') return null;
+
+  // Jangan pakai harga item lain bila gateway mengembalikan id yang berbeda.
+  const detailId = detail.variant_id ?? detail.variantId ?? detail.id ?? detail.item_id;
+  if (detailId !== undefined && detailId !== null && String(detailId) !== String(itemId)) return null;
+
+  const unitPrice = Number(detail.price);
+  if (!Number.isFinite(unitPrice) || unitPrice <= 0) return null;
+
+  let total;
+  if (req.openDenom) {
+    // Detil sudah diminta dengan provider_qty; estimateTotal memakai harga dasar + nominal provider.
+    total = estimateTotal({ ...row, price: unitPrice }, { ...order, price: unitPrice });
+  } else {
+    // itemDetail diminta quantity 1, jadi kalikan sendiri dengan jumlah order.
+    total = unitPrice * Math.max(1, Number(order.quantity) || 1);
+  }
+  if (!Number.isFinite(total) || total <= 0) return null;
+  return { itemId, unitPrice, total };
+}
+
 export async function selectChannelForOrder(ctx, order, service) {
   rememberRuntime(ctx);
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
 
   let channel;
   try {
@@ -359,6 +409,20 @@ export async function selectChannelForOrder(ctx, order, service) {
   const flow = order.paymentFlow || (order.autoStrategy === 'customer_topup' ? 'customer_topup' : 'reseller_topup');
   const orderPrice = Number(order.orderPrice ?? estimateTotal(order.row, order));
   const credit = Number(order.topupCredit || 0);
+
+  // Cocokkan harga katalog lokal dengan harga final gateway sebelum membuat tagihan.
+  const finalPrice = await fetchFinalOrderPrice(ctx, order);
+  if (finalPrice && Math.abs(finalPrice.total - orderPrice) >= 1) {
+    order.row = { ...order.row, price: finalPrice.unitPrice };
+    order.price = finalPrice.unitPrice;
+    order.orderPrice = finalPrice.total;
+    updateSession(key, { ...order, orderPrice: finalPrice.total, step: 'confirm', submitting: false }, sessionTtl());
+    await ctx.sendText(
+      `Harga *${truncate(order.row.displayName || 'produk', 50)}* berubah dari ${formatRupiah(orderPrice)} menjadi ${formatRupiah(finalPrice.total)}. Pilih metode pembayaran lagi untuk melanjutkan.`
+    );
+    await showChannelPicker(ctx, order, flow);
+    return false;
+  }
 
   let need;
   if (flow === 'customer_topup') {
@@ -396,7 +460,7 @@ export async function selectChannelForOrder(ctx, order, service) {
       refId,
       amount,
       channel: channel.service,
-      metadata: { jid: ctx.jid, orderPrice }
+      metadata: { jid: userJidOf(ctx), orderPrice }
     });
     response = invoice.raw;
   } catch (error) {
@@ -475,7 +539,7 @@ export async function selectChannelForOrder(ctx, order, service) {
 
   db.addTopup({
     refId: finalRefId,
-    jid: ctx.jid,
+    jid: userJidOf(ctx),
     code: data.payment_code || channel.service,
     amount: order.topupAmount,
     price: order.topupPrice,
@@ -487,7 +551,7 @@ export async function selectChannelForOrder(ctx, order, service) {
 
   db.addPendingPurchase({
     topupRefId: finalRefId,
-    jid: ctx.jid,
+    jid: userJidOf(ctx),
     orderSnapshot: orderSnapshot(order),
     mode: flow,
     need,
@@ -671,6 +735,19 @@ export async function handlePaid(record, data, { api, sock, logger }) {
   });
   db.updatePendingPurchase(record.topupRefId, { status: 'paid', paidAt: Date.now(), price: data.price ?? record.price });
 
+  // Bandingkan nominal bersih dari gateway dengan tagihan yang diminta.
+  const expectedNeed = Number(record.need ?? record.orderPrice ?? 0);
+  const gatewayPrice = Number(data?.price);
+  if (Number.isFinite(gatewayPrice) && gatewayPrice > 0 && expectedNeed > 0 && gatewayPrice !== expectedNeed) {
+    db.updatePendingPurchase(record.topupRefId, { priceMismatch: gatewayPrice - expectedNeed });
+    notifyOwners(
+      api,
+      sock,
+      logger,
+      `⚠️ Nominal gateway ${record.topupRefId} (${formatRupiah(gatewayPrice)}) berbeda dari tagihan (${formatRupiah(expectedNeed)}). Cek sebelum memproses.`
+    );
+  }
+
   try {
     await resumeOrderAfterPaid(record, data, { api, sock, logger });
   } catch (error) {
@@ -843,7 +920,14 @@ async function resumeOrderAfterPaid(record, topupData, { api, sock, logger }) {
       { code, status: error?.status, apiMessage: error?.message, refId: record.topupRefId },
       'Gagal membuat order setelah pembayaran'
     );
-    db.updatePendingPurchase(record.topupRefId, { status: 'paid_order_failed', error: code });
+    db.updatePendingPurchase(record.topupRefId, {
+      status: 'paid_order_failed',
+      error: code,
+      orderRefId: order.refId || record.orderRefId || null,
+      paidCredit: credit,
+      failedAt: Date.now(),
+      creditExpiresAt: Date.now() + CREDIT_TTL_MS
+    });
     await notifyUser(userCtx, {
       title: 'Order Gagal',
       body: `Pembayaran diterima, tetapi order gagal dibuat: ${toUserMessage(error)}. Admin sudah diberi tahu.`,
@@ -862,7 +946,9 @@ async function handlePaidButInsufficient({ record, orderPrice, credit, remaining
   db.updatePendingPurchase(record.topupRefId, {
     status: 'paid_but_insufficient',
     credited: credit,
-    remaining
+    remaining,
+    paidCredit: credit,
+    creditExpiresAt: Date.now() + CREDIT_TTL_MS
   });
 
   const key = orderKey(record.jid);
@@ -913,7 +999,7 @@ async function handlePaidButInsufficient({ record, orderPrice, credit, remaining
 
 export async function addInvoiceForOrder(ctx, order) {
   rememberRuntime(ctx);
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const orderPrice = Number(order.orderPrice ?? estimateTotal(order.row, order));
   const credit = Number(order.topupCredit || 0);
   const need = Math.max(1, Number(order.pendingNeed || orderPrice - credit || orderPrice));
@@ -930,7 +1016,7 @@ export async function addInvoiceForOrder(ctx, order) {
 
 export async function retryUncertainOrder(ctx, order) {
   rememberRuntime(ctx);
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const orderPrice = Number(order.orderPrice ?? estimateTotal(order.row, order));
   order.refId = order.orderRefId;
   updateSession(key, { ...order, step: 'submitting', submitting: true, refId: order.refId }, sessionTtl());
@@ -983,7 +1069,7 @@ export async function notifyOrderSuccess(ctx, order, result) {
 
   db.addOrder({
     refId,
-    jid: ctx.jid,
+    jid: userJidOf(ctx),
     itemId: order.row.id,
     itemName: order.row.displayName,
     price: order.price,
@@ -1020,7 +1106,7 @@ export async function checkPaymentByRef(ctx, refId) {
   if (record && record.status === 'pending' && TERMINAL_FAILED.has(status)) {
     db.updateTopup(refId, { status, lastStatus: status, terminal: true });
     db.deletePendingPurchase(refId);
-    const key = orderKey(ctx.jid);
+    const key = orderKey(userJidOf(ctx));
     const session = getSession(key);
     if (session && session.topupRefId === refId) updateSession(key, { step: 'confirm', topupRefId: null }, sessionTtl());
   }

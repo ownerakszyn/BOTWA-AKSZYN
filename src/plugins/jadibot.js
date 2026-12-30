@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from '../../config.js';
 import db from '../db.js';
-import { formatRupiah, footerText, truncate } from '../helpers.js';
+import { formatRupiah, footerText, truncate, userJidOf } from '../helpers.js';
 import { clearSession, getSession, setSession, updateSession } from '../state.js';
 import { createJadibotManager, keyFromJid } from '../services/jadibot/manager.js';
 import { renderQrPng } from '../services/qrImage.js';
@@ -258,7 +258,7 @@ async function showPlanDetail(ctx, planId, botNumber = '') {
 }
 
 async function showStatus(ctx) {
-  const records = recordsOfOwner(ctx.jid);
+  const records = recordsOfOwner(userJidOf(ctx));
   if (!records.length) {
     await ctx.sendText('ℹ️ Kamu belum punya bot jadibot. Buka *!jadibot*, tautkan nomor, lalu pilih Trial atau paket.');
     return;
@@ -292,21 +292,21 @@ async function notifyOwners(ctx, text) {
 }
 
 async function startInputPairing(ctx, planId = '') {
-  setSession(inputKey(ctx.jid), { step: 'pairing', planId: normalizePlanChoice(planId) }, 120_000);
+  setSession(inputKey(userJidOf(ctx)), { step: 'pairing', planId: normalizePlanChoice(planId) }, 120_000);
   await ctx.sendText(
     '🔐 *Pairing Code*\n\nKirim nomor bot format internasional tanpa + (contoh *6281234567890*).\nKetik perintah lain untuk batal.'
   );
 }
 
 async function startInputQr(ctx, planId = '') {
-  setSession(inputKey(ctx.jid), { step: 'qr', planId: normalizePlanChoice(planId) }, 120_000);
+  setSession(inputKey(userJidOf(ctx)), { step: 'qr', planId: normalizePlanChoice(planId) }, 120_000);
   await ctx.sendText(
     '📱 *QR Code*\n\nKirim nomor bot yang akan ditautkan, format 628xxxxxxxx tanpa + (contoh *6281234567890*).\nKetik perintah lain untuk batal.'
   );
 }
 
 async function sendPreLinkPlanPicker(ctx, number, mode, manager) {
-  const trialEligible = manager?.trialEligibleFor ? manager.trialEligibleFor(ctx.jid, number) : false;
+  const trialEligible = manager?.trialEligibleFor ? manager.trialEligibleFor(userJidOf(ctx), number) : false;
   const rows = [];
   if (trialEligible) {
     rows.push({
@@ -337,7 +337,7 @@ async function sendPreLinkPlanPicker(ctx, number, mode, manager) {
 }
 
 async function startInputBuy(ctx, planId, method) {
-  setSession(inputKey(ctx.jid), { step: 'buy-number', planId, method }, 120_000);
+  setSession(inputKey(userJidOf(ctx)), { step: 'buy-number', planId, method }, 120_000);
   const planName = planId === 'store' ? 'Add-on Store' : findJbPlan(planId)?.nama || planId;
   await ctx.sendText(
     `🧾 *Order ${planName}*\n\n` +
@@ -364,7 +364,7 @@ async function handleGo(ctx, mode, planChoice, rawNumber) {
   }
   const existing = db.getJbInstance(target) || db.findJbInstanceByNumber(target);
   const existingOwner = keyFromJid(existing?.ownerJid) || String(existing?.ownerNumber || '');
-  if (existingOwner && existingOwner !== keyFromJid(ctx.jid)) {
+  if (existingOwner && existingOwner !== keyFromJid(userJidOf(ctx))) {
     await ctx.sendText('❌ Nomor bot ini milik akun lain.');
     return true;
   }
@@ -382,8 +382,8 @@ async function handleGo(ctx, mode, planChoice, rawNumber) {
   }
   const result =
     mode === 'qr'
-      ? await manager.startQr({ userJid: ctx.jid, number: target, plan: planId })
-      : await manager.startPairing({ userJid: ctx.jid, number: target, plan: planId });
+      ? await manager.startQr({ userJid: userJidOf(ctx), number: target, plan: planId })
+      : await manager.startPairing({ userJid: userJidOf(ctx), number: target, plan: planId });
   if (!result.ok) {
     await ctx.sendText(
       result.error === 'COOLDOWN'
@@ -415,7 +415,7 @@ async function handleBuy(ctx, planId, method, botNumber) {
   const type = planId === 'store' ? 'store' : 'bot';
   const result = await createJbOrder({
     type,
-    ownerJid: ctx.jid,
+    ownerJid: userJidOf(ctx),
     number: target,
     botNumber: target,
     planId,
@@ -449,7 +449,7 @@ async function handleBuy(ctx, planId, method, botNumber) {
     }
     return;
   }
-  setSession(manualKey(ctx.jid), { orderId: order.id }, 24 * 60 * 60 * 1000);
+  setSession(manualKey(userJidOf(ctx)), { orderId: order.id }, 24 * 60 * 60 * 1000);
   await ctx.sendText(
     `🧾 *Order Manual ${order.id}*\nPaket: *${order.paket}* • ${formatRupiah(order.harga)}\nNomor bot: *${order.number}*\n\n` +
       `${config.jadibot.manualInstructions}\n\n` +
@@ -597,7 +597,7 @@ async function handleOwnerCommand(ctx, cmd, rest, prefix) {
       await ctx.sendText('ℹ️ Tidak ada instance aktif untuk dihentikan.');
       return true;
     }
-    setSession(confirmKey(ctx.jid), { type: 'stopall', removeSession, stage: 'first' }, 120_000);
+    setSession(confirmKey(userJidOf(ctx)), { type: 'stopall', removeSession, stage: 'first' }, 120_000);
     await ctx.sendText(
       `⚠️ Akan menghentikan *${targets.length}* instance aktif${removeSession ? ' DAN menghapus folder sesinya' : ' (sesi diarsipkan, data tetap aman)'}.\n\n` +
         `Ketik *YA* untuk konfirmasi${removeSession ? ', lalu konfirmasi kedua *YA HAPUS*' : ''}. Ketik hal lain untuk batal.`
@@ -614,7 +614,7 @@ async function handleOwnerCommand(ctx, cmd, rest, prefix) {
     }
     const now = Date.now();
     const left = Math.max(0, Number(record.expiresAt || 0) - now);
-    setSession(confirmKey(ctx.jid), { type: 'stopuser', key: record.key }, 120_000);
+    setSession(confirmKey(userJidOf(ctx)), { type: 'stopuser', key: record.key }, 120_000);
     await ctx.sendText(
       `⚠️ Hentikan instance *${record.number || record.key}*?\nStatus: ${record.status}\nPaket: ${record.plan || '-'}\nSisa: ${Math.ceil(left / 86_400_000)} hari\n\nKetik *YA* untuk konfirmasi.`
     );
@@ -675,7 +675,7 @@ async function handleConfirmReply(ctx, session, text) {
         await ctx.sendText('Dibatalkan.');
         return;
       }
-      updateSession(confirmKey(ctx.jid), { ...session, stage: 'second' }, 120_000);
+      updateSession(confirmKey(userJidOf(ctx)), { ...session, stage: 'second' }, 120_000);
       await ctx.sendText('⚠️ Konfirmasi kedua: folder sesi akan DIHAPUS permanen. Ketik *YA HAPUS* untuk lanjut.');
       return;
     }
@@ -685,7 +685,7 @@ async function handleConfirmReply(ctx, session, text) {
       return;
     }
     const manager = runtimeManager();
-    clearSession(confirmKey(ctx.jid));
+    clearSession(confirmKey(userJidOf(ctx)));
     if (!manager) {
       await ctx.sendText('❌ Layanan jadibot belum siap.');
       return;
@@ -703,7 +703,7 @@ async function handleConfirmReply(ctx, session, text) {
       await ctx.sendText('Dibatalkan.');
       return;
     }
-    clearSession(confirmKey(ctx.jid));
+    clearSession(confirmKey(userJidOf(ctx)));
     const manager = runtimeManager();
     if (!manager) {
       await ctx.sendText('❌ Layanan jadibot belum siap.');
@@ -721,7 +721,7 @@ async function handleUserKeyCommand(ctx, rest, prefix) {
     await ctx.sendText(keyGuideText(prefix, { withNumber: true }));
     return true;
   }
-  const owned = recordsOfOwner(ctx.jid);
+  const owned = recordsOfOwner(userJidOf(ctx));
   if (!owned.length) {
     await ctx.sendText('ℹ️ Kamu belum punya bot jadibot. Buka *!jadibot* untuk memulai.');
     return true;
@@ -745,7 +745,7 @@ async function handleUserKeyCommand(ctx, rest, prefix) {
   if (sub === 'on' || sub === 'off' || sub === 'reset') {
     const requested = tokens[1] && isValidJbNumber(tokens[1]) ? tokens[1] : '';
     const targets = requested
-      ? [pickOwnerInstance(ctx.jid, requested)].filter(Boolean)
+      ? [pickOwnerInstance(userJidOf(ctx), requested)].filter(Boolean)
       : owned.filter((record) => gatewayInfo(record).configured);
     if (!targets.length) {
       await ctx.sendText(requested ? '❌ Nomor bot tidak ditemukan di akunmu.' : 'ℹ️ Belum ada key gateway tersimpan.');
@@ -785,7 +785,7 @@ async function handleUserKeyCommand(ctx, rest, prefix) {
 
   if (sub === 'set') {
     // Rate limit percobaan set key per nomor pemilik.
-    const ownerNumber = keyFromJid(ctx.jid);
+    const ownerNumber = keyFromJid(userJidOf(ctx));
     if (!keySetAllowed(ownerNumber)) {
       await ctx.sendText('⛔ Terlalu banyak percobaan set key. Coba lagi dalam 10 menit.');
       return true;
@@ -802,7 +802,7 @@ async function handleUserKeyCommand(ctx, rest, prefix) {
       return true;
     }
     const [provider, baseUrl, apiKey] = restTokens;
-    const record = pickOwnerInstance(ctx.jid, requested);
+    const record = pickOwnerInstance(userJidOf(ctx), requested);
     if (!record) {
       await ctx.sendText('❌ Instance tidak ditemukan. Pastikan nomor bot milikmu.');
       return true;
@@ -903,7 +903,7 @@ async function handleInteraction(ctx, id) {
     const target = isValidJbNumber(parts[3]);
     const record = target ? db.getJbInstance(target) || db.findJbInstanceByNumber(target) : null;
     const recordOwner = keyFromJid(record?.ownerJid) || String(record?.ownerNumber || '');
-    if (!record || recordOwner !== keyFromJid(ctx.jid)) {
+    if (!record || recordOwner !== keyFromJid(userJidOf(ctx))) {
       await ctx.sendText('❌ Nomor bot tidak ditemukan di akunmu.');
       return true;
     }
@@ -912,7 +912,7 @@ async function handleInteraction(ctx, id) {
         await ctx.sendText('❌ Layanan jadibot belum siap.');
         return true;
       }
-      const result = await manager.startTrial({ ownerJid: ctx.jid, number: target });
+      const result = await manager.startTrial({ ownerJid: userJidOf(ctx), number: target });
       await ctx.sendText(result.ok ? `✅ Trial gratis untuk *${target}* diaktifkan.` : `❌ ${result.error}`);
       return true;
     }
@@ -992,7 +992,7 @@ export default {
     const raw = String(text || '').trim();
 
     // Bukti pembayaran manual: gambar/dokumen bisa datang tanpa caption, jadi cek sebelum raw kosong.
-    const manualEarly = getSession(manualKey(ctx.jid));
+    const manualEarly = getSession(manualKey(userJidOf(ctx)));
     const contentEarly = ctx.message?.message || {};
     if (manualEarly && (contentEarly.imageMessage || contentEarly.documentMessage)) {
       const order = db.getJbOrder(manualEarly.orderId);
@@ -1001,32 +1001,32 @@ export default {
         return true;
       }
       // Order sudah diproses/kedaluwarsa: lepas sesi agar media lain tidak tertelan.
-      clearSession(manualKey(ctx.jid));
+      clearSession(manualKey(userJidOf(ctx)));
     }
     if (!raw) return false;
     if (/jadibot/i.test(raw)) {
-      ctx.logger?.info?.({ jid: ctx.jid, isGroup: Boolean(ctx.isGroup), text: raw.slice(0, 80) }, 'Jadibot: pesan diterima');
+      ctx.logger?.info?.({ jid: userJidOf(ctx), isGroup: Boolean(ctx.isGroup), text: raw.slice(0, 80) }, 'Jadibot: pesan diterima');
     }
     // Di chat pribadi, perintah tanpa prefix (mis. "jadibot") tetap diterima.
     const bareJadibot = !ctx.isGroup && /^jadibot$/i.test(raw);
 
     // Balasan konfirmasi owner (YA / YA HAPUS) atau input pairing/QR/nomor target order.
-    const confirm = getSession(confirmKey(ctx.jid));
+    const confirm = getSession(confirmKey(userJidOf(ctx)));
     if (confirm) {
       if (raw.startsWith(prefix) || raw.startsWith('/') || bareJadibot) {
-        clearSession(confirmKey(ctx.jid));
+        clearSession(confirmKey(userJidOf(ctx)));
       } else {
         await handleConfirmReply(ctx, confirm, raw);
         return true;
       }
     }
-    const input = getSession(inputKey(ctx.jid));
+    const input = getSession(inputKey(userJidOf(ctx)));
     if (input) {
       if (raw.startsWith(prefix) || raw.startsWith('/') || bareJadibot) {
-        clearSession(inputKey(ctx.jid));
+        clearSession(inputKey(userJidOf(ctx)));
       } else if (input.step === 'pairing') {
         const manager = runtimeManager();
-        clearSession(inputKey(ctx.jid));
+        clearSession(inputKey(userJidOf(ctx)));
         if (!isValidJbNumber(raw)) {
           await ctx.sendText('❌ Nomor tidak valid. Gunakan format 628xxxxxxxx tanpa + atau spasi. Ketuk *Pairing Code* di menu *jadibot* untuk mencoba lagi.');
           return true;
@@ -1042,7 +1042,7 @@ export default {
           await sendPreLinkPlanPicker(ctx, number, 'pairing', manager);
           return true;
         }
-        const result = await manager.startPairing({ userJid: ctx.jid, number, plan: chosenPlan });
+        const result = await manager.startPairing({ userJid: userJidOf(ctx), number, plan: chosenPlan });
         if (!result.ok) {
           await ctx.sendText(
             result.error === 'COOLDOWN'
@@ -1055,7 +1055,7 @@ export default {
         return true;
       } else if (input.step === 'qr') {
         const manager = runtimeManager();
-        clearSession(inputKey(ctx.jid));
+        clearSession(inputKey(userJidOf(ctx)));
         if (!isValidJbNumber(raw)) {
           await ctx.sendText('❌ Nomor bot tidak valid. Gunakan format 628xxxxxxxx tanpa + atau spasi. Ketuk *QR Code* di menu *jadibot* untuk mencoba lagi.');
           return true;
@@ -1071,7 +1071,7 @@ export default {
           await sendPreLinkPlanPicker(ctx, number, 'qr', manager);
           return true;
         }
-        const result = await manager.startQr({ userJid: ctx.jid, number, plan: chosenPlan });
+        const result = await manager.startQr({ userJid: userJidOf(ctx), number, plan: chosenPlan });
         await ctx.sendText(
           result.ok
             ? `📱 QR untuk nomor *${result.number}* sedang dibuat dan dikirim di chat ini. Scan lewat WhatsApp → Perangkat Tertaut.`
@@ -1079,16 +1079,16 @@ export default {
         );
         return true;
       } else if (input.step === 'buy-number') {
-        clearSession(inputKey(ctx.jid));
+        clearSession(inputKey(userJidOf(ctx)));
         await handleBuy(ctx, input.planId, input.method, raw);
         return true;
       }
     }
 
     // Sesi manual: batal menunggu bukti.
-    const manual = getSession(manualKey(ctx.jid));
+    const manual = getSession(manualKey(userJidOf(ctx)));
     if (manual && /^batal$/i.test(raw)) {
-      clearSession(manualKey(ctx.jid));
+      clearSession(manualKey(userJidOf(ctx)));
       await ctx.sendText('ℹ️ Menunggu bukti dibatalkan. Order tetap tersimpan.');
       return true;
     }
@@ -1157,9 +1157,9 @@ export default {
         await ctx.sendText(helpText());
         return true;
       }
-      ctx.logger?.info?.({ jid: ctx.jid }, 'Jadibot: mengirim menu jadi bot');
+      ctx.logger?.info?.({ jid: userJidOf(ctx) }, 'Jadibot: mengirim menu jadi bot');
       await showJadibotMenu(ctx);
-      ctx.logger?.info?.({ jid: ctx.jid }, 'Jadibot: menu jadi bot terkirim');
+      ctx.logger?.info?.({ jid: userJidOf(ctx) }, 'Jadibot: menu jadi bot terkirim');
       return true;
     }
 

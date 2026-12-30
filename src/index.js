@@ -48,7 +48,7 @@ import http from 'node:http';
 import { SekaliPayClient } from './sekalipay.js';
 import { loadPlugins } from './pluginLoader.js';
 import { cleanupSessions, getSession } from './state.js';
-import db, { flushDatabase } from './db.js';
+import db, { acquireProcessLock, flushDatabase } from './db.js';
 import { createNotifier } from './notifier.js';
 import {
   isViewOnceContent,
@@ -69,6 +69,7 @@ import { recordCommand } from './services/commandStats.js';
 import { logError } from './services/errorLog.js';
 import { createAntibanQueue } from './services/antiban.js';
 import { isRentalActive, isSewaModeEnabled } from './services/rental.js';
+import { createBackup } from './services/backup.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -236,7 +237,7 @@ async function startBot() {
       // Default resmi Baileys: Chrome di macOS. Identitas ini dikenal server
       // untuk alur pairing code (browser kustom bisa ditolak setelah kode dimasukkan).
       browser: Browsers.macOS('Chrome'),
-      markOnlineOnConnect: true,
+      markOnlineOnConnect: false,
       generateHighQualityLinkPreview: true
     });
 
@@ -533,21 +534,6 @@ async function handleMessage(message, socket) {
     return;
   }
 
-  // Saat user sedang mengisi data (ID, nominal, catatan), teks input dipakai apa adanya
-  // agar karakter awal seperti . * atau angka tidak berubah jadi perintah.
-  const text = hasActiveInputSession(jid) ? rawText : normalizeCommandPrefix(rawText);
-  const interaction = extractInteraction(message);
-  const hasMedia = Boolean(message.message?.imageMessage || message.message?.documentMessage);
-  if (!text && !interaction && !hasMedia && !isGroup) return;
-  if (!isGroup) {
-    logger.info({ jid, text: rawText.slice(0, 80) }, 'Pesan pribadi masuk');
-  }
-
-  if (!allowRate(jid)) {
-    logger.info({ jid }, 'Pesan diabaikan karena rate limit');
-    return;
-  }
-
   const senderIds = isGroup
     ? [message.key.participant, message.key.participantAlt, message.key.senderPn]
         .map(normalizeJid)
@@ -557,9 +543,22 @@ async function handleMessage(message, socket) {
         .map(normalizeJid)
         .filter(Boolean)
         .filter((id, index, list) => list.indexOf(id) === index);
+  // Identitas per orang: di grup sesi tidak boleh dibagi ke semua anggota.
+  const pnSender = senderIds.find((id) => isPnUser(id)) || (isGroup ? senderIds[0] : jid) || jid;
+  const userJid = isGroup ? `${getSenderNumber(pnSender)}@s.whatsapp.net` : jid;
+
+  // Saat user sedang mengisi data (ID, nominal, catatan), teks input dipakai apa adanya
+  // agar karakter awal seperti . * atau angka tidak berubah jadi perintah.
+  const text = hasActiveInputSession(userJid) ? rawText : normalizeCommandPrefix(rawText);
+  const interaction = extractInteraction(message);
+  const hasMedia = Boolean(message.message?.imageMessage || message.message?.documentMessage);
+  if (!text && !interaction && !hasMedia && !isGroup) return;
+  if (!isGroup) {
+    logger.info({ jid, text: rawText.slice(0, 80) }, 'Pesan pribadi masuk');
+  }
 
   const groupMetadata = isGroup ? await getGroupMetadata(socket, jid) : null;
-  const ctx = createContext(jid, message, senderIds, { isGroup, groupMetadata, socket });
+  const ctx = createContext(jid, message, senderIds, { isGroup, groupMetadata, socket, userJid });
   // Mode pribadi: hanya nomor owner yang dilayani.
   if (!ctx.isOwner && isSelfMode()) {
     logger.info({ jid }, 'Pesan diabaikan: mode pribadi dan pengirim bukan owner');
@@ -567,6 +566,11 @@ async function handleMessage(message, socket) {
   }
   // Mode sewa: di grup, hanya grup dengan sewa aktif yang dilayani (owner tetap).
   if (isGroup && !ctx.isOwner && isSewaModeEnabled() && !isRentalActive(jid)) return;
+  // Owner tidak terkena rate limit agar tetap bisa menangani pesanan.
+  if (!ctx.isOwner && !allowRate(jid)) {
+    logger.info({ jid }, 'Pesan diabaikan karena rate limit');
+    return;
+  }
   db.touchUser(jid);
 
   if (getAutoRead()) await socket.readMessages([message.key]).catch(() => {});
@@ -618,7 +622,7 @@ async function routeInteraction(ctx, interaction) {
     } catch (error) {
       logger.error({ plugin: plugin.name, error: error.message, code: error.code }, 'Plugin error (onList)');
       logError({ scope: 'onList', plugin: plugin.name, error });
-      return true;
+      continue;
     }
 
     try {
@@ -629,13 +633,13 @@ async function routeInteraction(ctx, interaction) {
     } catch (error) {
       logger.error({ plugin: plugin.name, error: error.message, code: error.code }, 'Plugin error (onButton)');
       logError({ scope: 'onButton', plugin: plugin.name, error });
-      return true;
+      continue;
     }
   }
   return false;
 }
 
-function createContext(jid, message, senderIds, { isGroup = false, groupMetadata = null, socket = sock } = {}) {
+function createContext(jid, message, senderIds, { isGroup = false, groupMetadata = null, socket = sock, userJid = jid } = {}) {
   const activeSock = socket || sock;
   const pnId = senderIds.find((id) => isPnUser(id)) || (isGroup ? senderIds[0] : jid) || jid;
   const participants = groupMetadata?.participants || [];
@@ -680,6 +684,7 @@ function createContext(jid, message, senderIds, { isGroup = false, groupMetadata
   return {
     sock: activeSock,
     jid,
+    userJid: userJid || jid,
     message,
     api,
     config,
@@ -857,8 +862,9 @@ function startWebhookServer() {
   server.on('error', (error) => {
     logger.error({ error: error.message, port: webhook.port }, 'Server webhook pembayaran gagal start');
   });
-  server.listen(webhook.port, '0.0.0.0', () => {
-    logger.info({ port: webhook.port, path: webhook.path }, 'Server webhook pembayaran aktif');
+  const host = webhook.host || '0.0.0.0';
+  server.listen(webhook.port, host, () => {
+    logger.info({ host, port: webhook.port, path: webhook.path }, 'Server webhook pembayaran aktif');
   });
   server.unref?.();
 }
@@ -868,6 +874,15 @@ setInterval(() => {
   if (connected && sock) void applyAutoBio(sock);
 }, 10 * 60_000).unref?.();
 
+// Backup database otomatis sekali sehari (rotasi 10 berkas di backups/).
+setInterval(() => {
+  try {
+    createBackup();
+  } catch (error) {
+    logger.warn({ error: error.message }, 'Backup otomatis gagal');
+  }
+}, 24 * 60 * 60_000).unref?.();
+
 setInterval(() => {
   cleanupSessions();
   const now = Date.now();
@@ -876,9 +891,20 @@ setInterval(() => {
   }
 }, 60_000).unref?.();
 
+// Cegah dua proses bot memakai database yang sama.
+let processLock = null;
+try {
+  processLock = acquireProcessLock();
+} catch (error) {
+  console.error(`❌ ${error.message}`);
+  process.exit(1);
+}
+process.on('exit', () => processLock?.release());
+
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => {
     flushDatabase();
+    processLock?.release();
     logger.info('Bot dihentikan.');
     process.exit(0);
   });

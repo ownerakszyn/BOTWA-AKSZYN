@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +88,13 @@ export const isOwner = (input) => {
     .some((id) => config.owner.numbers.includes(getSenderNumber(id)));
 };
 
+/**
+ * Kunci identitas per orang untuk sesi dan data milik user.
+ * Di chat pribadi sama dengan jid chat; di grup memakai jid pengirim
+ * agar sesi antar anggota tidak tertukar.
+ */
+export const userJidOf = (ctx) => ctx?.userJid || ctx?.jid || '';
+
 export const makeRefId = (prefix = 'WA') => {
   const now = new Date();
   const date = [
@@ -99,7 +107,7 @@ export const makeRefId = (prefix = 'WA') => {
     String(now.getMinutes()).padStart(2, '0'),
     String(now.getSeconds()).padStart(2, '0')
   ].join('');
-  const random = Math.random().toString(36).slice(2, 5).toUpperCase();
+  const random = crypto.randomBytes(3).toString('hex').toUpperCase();
   const cleanPrefix = String(prefix || 'WA').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'WA';
   return `${cleanPrefix}-${date}-${time}-${random}`.slice(0, 50);
 };

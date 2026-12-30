@@ -1,5 +1,5 @@
 import config from '../../config.js';
-import { formatRupiah, sendLongText, truncate, makeRefId, cleanDigits } from '../helpers.js';
+import { formatRupiah, sendLongText, truncate, makeRefId, cleanDigits, userJidOf } from '../helpers.js';
 import { getSession, setSession, updateSession, clearSession } from '../state.js';
 import { formatTopup, isTopupTerminal } from '../order.js';
 import { unwrapData, isNotFoundError } from '../sekalipay.js';
@@ -28,7 +28,7 @@ export default {
       return true;
     }
 
-    const key = keyFor(ctx.jid);
+    const key = keyFor(userJidOf(ctx));
     const session = getSession(key);
     if (!session || session.step !== 'amount') return false;
 
@@ -92,13 +92,13 @@ export default {
     }
 
     if (id === 'topup:cancel') {
-      clearSession(keyFor(ctx.jid));
+      clearSession(keyFor(userJidOf(ctx)));
       await ctx.sendText('Top up dibatalkan.');
       return true;
     }
 
     if (id === 'topup:retry') {
-      const key = keyFor(ctx.jid);
+      const key = keyFor(userJidOf(ctx));
       const session = getSession(key);
       if (!session) {
         await ctx.sendText('Sesi top up sudah berakhir. Ketik *topup* untuk mulai lagi.');
@@ -220,7 +220,7 @@ async function selectChannel(ctx, service) {
       return;
     }
 
-    setSession(keyFor(ctx.jid), {
+    setSession(keyFor(userJidOf(ctx)), {
       step: 'amount',
       code: String(channel.service),
       channel: {
@@ -388,7 +388,7 @@ async function showTopupResult(ctx, response, fallbackRefId) {
 
   db.addTopup({
     refId,
-    jid: ctx.jid,
+    jid: userJidOf(ctx),
     code: data.payment_code || data.code || null,
     amount: data.amount ?? null,
     status: String(data.status || 'pending').toLowerCase(),

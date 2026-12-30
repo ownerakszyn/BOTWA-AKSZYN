@@ -1,5 +1,5 @@
 import config from '../../config.js';
-import { fillTemplate, footerText, formatUptime, truncate } from '../helpers.js';
+import { fillTemplate, footerText, formatUptime, truncate, userJidOf } from '../helpers.js';
 import db from '../db.js';
 import { clearSession } from '../state.js';
 import { groupCommandPrefixes } from '../services/groupStore.js';
@@ -37,10 +37,10 @@ export default {
 
     if (MENU_COMMANDS(prefix, ctx.isGroup).includes(command)) {
       // Menu selalu menghentikan flow yang sedang menunggu input.
-      clearSession(`validate:${ctx.jid}`);
-      clearSession(`topup:${ctx.jid}`);
+      clearSession(`validate:${userJidOf(ctx)}`);
+      clearSession(`topup:${userJidOf(ctx)}`);
       await ctx.plugins.store?.cancelForMenu?.(ctx);
-      db.setOptOut(ctx.jid, false);
+      db.setOptOut(userJidOf(ctx), false);
       await ctx.sendMenu();
       return true;
     }

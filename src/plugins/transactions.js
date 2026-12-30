@@ -1,5 +1,5 @@
 import config from '../../config.js';
-import { isOwner, sendTextWithButtons, truncate, formatRupiah } from '../helpers.js';
+import { isOwner, sendTextWithButtons, truncate, formatRupiah, userJidOf } from '../helpers.js';
 import { formatTransaction, formatTopup } from '../order.js';
 import { toUserMessage } from '../errors.js';
 import { detectKind, ownershipAllowed, refreshStoredRecord } from '../transactions-service.js';
@@ -49,7 +49,7 @@ export default {
   },
 
   async showHistory(ctx) {
-    const orders = db.listUserOrders(ctx.jid).slice(-8).reverse();
+    const orders = db.listUserOrders(userJidOf(ctx)).slice(-8).reverse();
 
     if (!orders.length) {
       await ctx.sendButtons({
@@ -95,7 +95,7 @@ export default {
     try {
       const response = await ctx.api.transaction(refId);
       const previousStatus = record?.lastStatus || record?.status || null;
-      const updated = refreshStoredRecord(response, record || { refId, jid: ctx.jid });
+      const updated = refreshStoredRecord(response, record || { refId, jid: userJidOf(ctx) });
 
       const isTopup = record?.kind === 'topup' || (!record && detectKind(null, response) === 'topup');
       const text = isTopup

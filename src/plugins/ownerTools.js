@@ -1,5 +1,6 @@
 import config from '../../config.js';
-import { footerText, truncate } from '../helpers.js';
+import db from '../db.js';
+import { footerText, formatRupiah, truncate } from '../helpers.js';
 import {
   getAntiCall,
   getAutoBio,
@@ -35,7 +36,12 @@ const COMMANDS = new Set([
   'autoread',
   'autotyping',
   'anticall',
-  'backup'
+  'backup',
+  'rekonsiliasi',
+  'reconcile',
+  'dana',
+  'kredit',
+  'refund'
 ]);
 const BIO_MAX = 139;
 const BioMax = () => BIO_MAX;
@@ -51,7 +57,8 @@ function parseCommand(text) {
 
 export default {
   name: 'ownerTools',
-  description: 'Alat owner: mode bot, setbio, plugins, topcmd, errorlog, carifitur, autobio, autoread, autotyping, anticall, backup.',
+  description:
+    'Alat owner: mode bot, setbio, plugins, topcmd, errorlog, carifitur, autobio, autoread, autotyping, anticall, backup, rekonsiliasi, kredit, refund.',
 
   async onMessage(ctx, { text }) {
     if (!config.features.ownerTools) return false;
@@ -227,6 +234,101 @@ export default {
       } catch (error) {
         await ctx.sendText(`❌ Backup gagal: ${truncate(error.message, 160)}`);
       }
+      return true;
+    }
+
+    if (cmd === 'rekonsiliasi' || cmd === 'reconcile' || cmd === 'dana') {
+      const pending = db
+        .listPendingPurchases()
+        .filter((record) => ['paid_order_failed', 'paid_but_insufficient', 'paid_waiting_admin'].includes(record.status));
+      if (!pending.length) {
+        await ctx.sendText('✅ Tidak ada dana menggantung yang perlu direkonsiliasi.');
+        return true;
+      }
+      const total = pending.reduce(
+        (sum, record) => sum + Number(record.paidCredit ?? record.credited ?? record.price ?? 0),
+        0
+      );
+      const lines = pending.slice(0, 10).map((record) => {
+        const amount = Number(record.paidCredit ?? record.credited ?? record.price ?? 0);
+        return `• ${record.topupRefId} — ${record.status} — ${formatRupiah(amount)} — ${record.jid}`;
+      });
+      await ctx.sendText(
+        [
+          `🧾 *Rekonsiliasi dana* (${pending.length} record)`,
+          '',
+          ...lines,
+          ...(pending.length > 10 ? [`… dan ${pending.length - 10} lainnya`] : []),
+          '',
+          `Total: *${formatRupiah(total)}*`,
+          `Tandai selesai: *${prefix}refund <ref>* setelah dana dikembalikan/dikredit manual.`
+        ].join('\n')
+      );
+      return true;
+    }
+
+    if (cmd === 'kredit') {
+      const parts = body.trim().split(/\s+/);
+      const target = parts[0] || '';
+      const nominal = Number(parts[1]);
+      if (!target || !Number.isFinite(nominal) || nominal <= 0) {
+        await ctx.sendText(`Gunakan: *${prefix}kredit <nomor|jid> <nominal> [catatan]*`);
+        return true;
+      }
+      const jid = target.includes('@') ? target : `${target.replace(/\D/g, '')}@s.whatsapp.net`;
+      const mutation = db.addCreditMutation({
+        type: 'credit',
+        jid,
+        amount: nominal,
+        note: parts.slice(2).join(' '),
+        by: ctx.senderNumber || null
+      });
+      await ctx.sendText(
+        `✅ Kredit manual dicatat.\n\nID: ${mutation.id}\nUser: ${jid}\nNominal: ${formatRupiah(nominal)}\nCatatan: ${mutation.note || '-'}`
+      );
+      return true;
+    }
+
+    if (cmd === 'refund') {
+      const parts = body.trim().split(/\s+/);
+      const refId = parts[0] || '';
+      if (!refId) {
+        await ctx.sendText(`Gunakan: *${prefix}refund <ref> [catatan]*`);
+        return true;
+      }
+      const pending = db.getPendingPurchase(refId);
+      const record = pending || db.getTopup(refId);
+      if (!record) {
+        await ctx.sendText(`Order/top up *${refId}* tidak ditemukan.`);
+        return true;
+      }
+      const alreadyRefunded =
+        pending?.status === 'refunded_manual' ||
+        db.listCreditMutations().some((item) => item.type === 'refund' && item.refId === refId);
+      if (alreadyRefunded) {
+        await ctx.sendText(`Refund untuk *${refId}* sudah dicatat sebelumnya.`);
+        return true;
+      }
+      const amount = Number(record.paidCredit ?? record.credited ?? record.price ?? record.amount ?? 0);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        await ctx.sendText(`Nominal refund untuk *${refId}* tidak diketahui. Cek record dulu.`);
+        return true;
+      }
+      const note = parts.slice(1).join(' ');
+      const mutation = db.addCreditMutation({
+        type: 'refund',
+        refId,
+        jid: record.jid || '',
+        amount,
+        note,
+        by: ctx.senderNumber || null
+      });
+      if (pending) {
+        db.updatePendingPurchase(refId, { status: 'refunded_manual', refundedAt: Date.now(), refundNote: note });
+      }
+      await ctx.sendText(
+        `✅ Refund manual dicatat.\n\nID: ${mutation.id}\nRef: ${refId}\nNominal: ${formatRupiah(amount)}\nCatatan: ${note || '-'}`
+      );
       return true;
     }
 

@@ -483,6 +483,13 @@ export async function handleJadibotWebhook({ event, api, manager, now = Date.now
   }
   if (order.status === 'PAID') return { ok: true, duplicate: true, order };
 
+  // Catat kelebihan bayar agar tidak hilang dari laporan komisi/rekonsiliasi.
+  const expectedHarga = Number(order.harga || 0);
+  const paidNominal = Number(event.price ?? event.amount);
+  if (Number.isFinite(paidNominal) && paidNominal > expectedHarga) {
+    db.updateJbOrder(order.id, { overpaid: paidNominal - expectedHarga, paidAmount: paidNominal });
+  }
+
   const result = await applyPaidOrder(order, { manager, now });
   return { ...result, handled: 'paid' };
 }
@@ -592,6 +599,11 @@ export async function pollPendingJbOrders({ api, manager, logger, now = Date.now
       const amountOk =
         apiPrice !== null ? apiPrice === Number(order.harga) : apiAmount !== null && apiAmount >= Number(order.harga);
       if (!amountOk) continue;
+      const expectedHarga = Number(order.harga || 0);
+      const paidNominal = apiPrice !== null ? apiPrice : apiAmount;
+      if (Number.isFinite(paidNominal) && paidNominal > expectedHarga) {
+        db.updateJbOrder(order.id, { overpaid: paidNominal - expectedHarga, paidAmount: paidNominal });
+      }
       const result = await applyPaidOrder(order, { manager, now });
       if (result.ok && !result.duplicate) paid += 1;
     } catch (error) {

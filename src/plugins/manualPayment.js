@@ -1,6 +1,6 @@
 import config from '../../config.js';
 import { getSession } from '../state.js';
-import { isOwner } from '../helpers.js';
+import { isOwner, userJidOf } from '../helpers.js';
 import { orderKey } from '../services/paymentService.js';
 import {
   approveManualOrder,
@@ -15,7 +15,7 @@ export default {
   description: 'Pembayaran manual: terima bukti transfer dan approval owner (Approve/Reject).',
 
   async onMessage(ctx, { text, message }) {
-    const key = orderKey(ctx.jid);
+    const key = orderKey(userJidOf(ctx));
     const order = getSession(key);
     if (!order || order.step !== 'manual_waiting_payment') return false;
 

@@ -8,7 +8,8 @@ import {
   sendButtons,
   sendLongText,
   sendTextWithButtons,
-  truncate
+  truncate,
+  userJidOf
 } from '../helpers.js';
 import { toUserMessage } from '../errors.js';
 import { unwrapData } from '../sekalipay.js';
@@ -57,7 +58,7 @@ function summarizeFields(fields = {}) {
 }
 
 export async function startManualPayment(ctx, order) {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const refId = order.refId || makeRefId('WA');
   const orderPrice = Number(order.orderPrice ?? estimateTotal(order.row, order));
   const deadline = Date.now() + config.payment.manual.paymentExpireMs;
@@ -86,7 +87,7 @@ export async function startManualPayment(ctx, order) {
 
   db.addManualOrder({
     refId,
-    jid: ctx.jid,
+    jid: userJidOf(ctx),
     status: 'waiting_payment',
     approvalStatus: 'pending',
     itemId: order.row.id,
@@ -131,13 +132,13 @@ export async function startManualPayment(ctx, order) {
 }
 
 export async function submitProof(ctx, order, message, caption = '') {
-  const key = orderKey(ctx.jid);
+  const key = orderKey(userJidOf(ctx));
   const refId = order.manualOrderId || order.refId;
   let record = db.getManualOrder(refId);
   if (!record) {
     record = db.addManualOrder({
       refId,
-      jid: ctx.jid,
+      jid: userJidOf(ctx),
       status: 'waiting_payment',
       approvalStatus: 'pending',
       itemId: order.row?.id,
@@ -262,6 +263,12 @@ export async function approveManualOrder(ctx, refId) {
 
   const userCtx = buildUserCtx({ api: ctx.api, sock: ctx.sock, logger: ctx.logger, jid: record.jid });
   const now = Date.now();
+  // Jejak audit bukti pembayaran: nominal yang disetujui, metode, dan catatan bukti.
+  const auditPatch = {
+    paidAmount: Number(record.total || 0),
+    paymentMethod: 'manual',
+    proofCaption: record.proofCaption || ''
+  };
 
   // Mode tanpa potong saldo: hanya catat persetujuan, owner proses manual di luar API.
   if (!config.payment.manual.deductAfterApproval) {
@@ -269,7 +276,8 @@ export async function approveManualOrder(ctx, refId) {
       status: 'approved',
       approvalStatus: 'approved',
       approvedAt: now,
-      approvedBy: ctx.senderNumber || null
+      approvedBy: ctx.senderNumber || null,
+      ...auditPatch
     });
     clearIfManualSession(record.jid, refId);
     try {
@@ -308,7 +316,8 @@ export async function approveManualOrder(ctx, refId) {
       approvalStatus: 'approved',
       approvedAt: now,
       approvedBy: ctx.senderNumber || null,
-      lockToken: null
+      lockToken: null,
+      ...auditPatch
     });
     db.addOrder({
       refId: data.ref_id || refId,
@@ -356,7 +365,13 @@ export async function approveManualOrder(ctx, refId) {
       if (existing) {
         const data = unwrapData(existing);
         const status = lower(data.status || 'pending');
-        db.updateManualOrder(refId, { status: 'approved', approvalStatus: 'approved', approvedAt: now });
+        db.updateManualOrder(refId, {
+          status: 'approved',
+          approvalStatus: 'approved',
+          approvedAt: now,
+          approvedBy: ctx.senderNumber || null,
+          ...auditPatch
+        });
         db.addOrder({
           refId: data.ref_id || refId,
           jid: record.jid,

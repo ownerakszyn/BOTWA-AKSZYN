@@ -16,6 +16,11 @@ process.env.LOG_LEVEL = 'silent';
 process.env.RATE_LIMIT_ENABLED = 'false';
 process.env.PAYMENT_POLL_INTERVAL_MS = '30000';
 
+// Mulai dari state kosong agar hasil sama saat smoke dijalankan berulang.
+for (const leftover of ['data/smoke-db.json', 'data/smoke-jadibot', 'data/smoke-backups']) {
+  fs.rmSync(leftover, { recursive: true, force: true });
+}
+
 const { default: config } = await import('../config.js');
 const { SekaliPayClient, normalizeCatalog } = await import('../src/sekalipay.js');
 const { loadPlugins } = await import('../src/pluginLoader.js');
@@ -989,7 +994,7 @@ await test('auto order (unlimited stock): no lock, completes, saved to history',
   const create = requests.find((request) => request.method === 'POST' && request.path === '/v1/trx');
   assert.equal(create.body.carts[0].item_id, 1001);
   assert.equal(create.body.carts[0].quantity, 1);
-  assert.match(create.body.ref_id, /^WA-\d{8}-\d{6}-[A-Z0-9]{3}$/);
+  assert.match(create.body.ref_id, /^WA-\d{8}-\d{6}-[A-Z0-9]{6}$/);
   assert.equal(create.body.lock_token, undefined);
 
   const orders = db.listUserOrders(userA.jid);
@@ -6588,6 +6593,338 @@ await test('jadibot 29: keamanan panel admin (cookie rusak, trust proxy, cookie 
   } finally {
     await manager.closeAll();
   }
+});
+
+await test('review 30: DB korup disalin lalu startup dihentikan tanpa menimpa file', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const os = await import('node:os');
+  const pathMod = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), 'db-corrupt-'));
+  const dbFile = pathMod.join(dir, 'db.json');
+  fs.writeFileSync(dbFile, '{"users": {"a":');
+  const dbUrl = pathToFileURL(pathMod.resolve('src/db.js')).href;
+  const script = `import(${JSON.stringify(dbUrl)}).then(() => process.exit(0)).catch((e) => { console.error('CODE=' + e.code); process.exit(7); })`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: process.cwd(),
+    env: { ...process.env, DATABASE_FILE: dbFile, LOG_LEVEL: 'silent' },
+    encoding: 'utf8'
+  });
+  assert.equal(result.status, 7, 'startup dihentikan saat DB rusak');
+  assert.match(result.stderr, /DATABASE_CORRUPT/);
+  assert.equal(fs.readFileSync(dbFile, 'utf8'), '{"users": {"a":', 'file asli tidak ditimpa');
+  const copies = fs.readdirSync(dir).filter((name) => name.startsWith('db.json.corrupt-'));
+  assert.equal(copies.length, 1, 'salinan file rusak dibuat');
+  assert.equal(fs.readFileSync(pathMod.join(dir, copies[0]), 'utf8'), '{"users": {"a":');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+await test('review 31: lock proses menolak instance kedua dan membersihkan lock basi', async () => {
+  const os = await import('node:os');
+  const pathMod = await import('node:path');
+  const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), 'bot-lock-'));
+  const lockPath = pathMod.join(dir, 'bot.lock');
+  try {
+    const lock = dbModule.acquireProcessLock({ lockPath, pid: process.pid });
+    let blocked = null;
+    try {
+      dbModule.acquireProcessLock({ lockPath, pid: 1 });
+    } catch (error) {
+      blocked = error;
+    }
+    assert.equal(blocked?.code, 'BOT_ALREADY_RUNNING', 'proses lain yang hidup ditolak');
+    lock.release();
+    assert.equal(fs.existsSync(lockPath), false, 'lock dilepas');
+    fs.writeFileSync(lockPath, '999999999');
+    const fresh = dbModule.acquireProcessLock({ lockPath, pid: process.pid });
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), String(process.pid), 'lock basi diganti');
+    fresh.release();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test('review 32: status pembayaran penting ditulis sinkron dan touchUser tidak menulis DB tiap pesan', async () => {
+  const ref = 'TP-FLUSH-REVIEW32';
+  db.addTopup({ refId: ref, jid: 'flush32@s.whatsapp.net', amount: 1000, price: 1000, status: 'pending' });
+  db.updateTopup(ref, { status: 'paid', lastStatus: 'paid', terminal: true });
+  const raw = JSON.parse(fs.readFileSync(backupLib.dbFilePath(), 'utf8'));
+  assert.equal(raw.topups[ref].status, 'paid', 'status paid langsung tertulis tanpa menunggu debounce');
+
+  const jid = 'touch-review32@s.whatsapp.net';
+  db.touchUser(jid);
+  dbModule.flushDatabase();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const before = JSON.parse(fs.readFileSync(backupLib.dbFilePath(), 'utf8')).users[jid].lastSeenAt;
+  db.touchUser(jid);
+  const afterInMemory = db.getUser(jid).lastSeenAt;
+  const afterFile = JSON.parse(fs.readFileSync(backupLib.dbFilePath(), 'utf8')).users[jid].lastSeenAt;
+  assert.ok(afterInMemory >= before);
+  assert.equal(afterFile, before, 'pesan berikutnya tidak menulis ulang DB hanya untuk lastSeen');
+});
+
+await test('review 33: nominal topup tidak valid ditolak, ref acak memakai crypto, carts membawa variant_id', async () => {
+  const { makeRefId } = await import('../src/helpers.js');
+  assert.match(makeRefId('WA'), /^WA-\d{8}-\d{6}-[0-9A-F]{6}$/);
+  const client = new SekaliPayClient({ apiKey: 'test_key_smoke', baseUrl: config.sekalipay.baseUrl });
+  let invalid = null;
+  try {
+    await client.topupBalance({ refId: 'TP-BAD-33', code: 'QRIS', amount: 'bukan-angka' });
+  } catch (error) {
+    invalid = error;
+  }
+  assert.equal(invalid?.code, 'INVALID_AMOUNT', 'nominal non-finite ditolak sebelum request');
+  const start = mock.requests.length;
+  await client.createOrder({ itemId: 1001, variantId: 1001, quantity: 1, refId: 'WA-REVIEW33-VAR' });
+  const req = mock.requests.slice(start).find((entry) => entry.path === '/v1/trx');
+  assert.equal(req.body.carts[0].item_id, 1001);
+  assert.equal(req.body.carts[0].variant_id, 1001, 'cart mengirim variant_id');
+});
+
+await test('review 34: hasil validasi ID disimpan per item, bukan per JID', async () => {
+  const validationPlugin = (await import('../src/plugins/validation.js')).default;
+  const vctx = makeCtx('628900000034@s.whatsapp.net');
+  const originalValidate = vctx.api.validateAccount;
+  vctx.api.validateAccount = async () => ({ data: { display_name: 'Budi' } });
+  try {
+    sent.length = 0;
+    await validationPlugin.onButton(vctx, { id: 'validate:3342' });
+    assert.ok(getSession(`validate:${vctx.jid}`), 'sesi input validasi dibuat');
+    await validationPlugin.onMessage(vctx, { text: '12345' });
+    await validationPlugin.onMessage(vctx, { text: '6789' });
+  } finally {
+    vctx.api.validateAccount = originalValidate;
+  }
+  assert.ok(getSession(`validated:${vctx.jid}:3342`), 'hasil disimpan dengan kunci item');
+  assert.equal(getSession(`validated:${vctx.jid}`), null, 'tidak memakai kunci lama per JID');
+});
+
+await test('review 35: owner bisa rekonsiliasi dana, catat kredit manual, dan refund manual', async () => {
+  const ownerCtx = makeCtx('6281234567890@s.whatsapp.net');
+  const ref = 'TP-REVIEW35';
+  db.addPendingPurchase({
+    topupRefId: ref,
+    jid: 'user35@s.whatsapp.net',
+    status: 'paid_order_failed',
+    paidCredit: 12000,
+    orderPrice: 12000,
+    mode: 'customer_topup'
+  });
+  sent.length = 0;
+  await plugins.ownerTools.onMessage(ownerCtx, { text: '!rekonsiliasi', message: ownerCtx.message });
+  assert.match(lastBody(), /Rekonsiliasi dana/);
+  assert.match(lastBody(), /TP-REVIEW35/);
+  assert.match(lastBody(), /12\.000/);
+  await plugins.ownerTools.onMessage(ownerCtx, { text: '!kredit 628900000030 5000 ganti rugi', message: ownerCtx.message });
+  assert.match(lastBody(), /Kredit manual dicatat/);
+  await plugins.ownerTools.onMessage(ownerCtx, { text: '!refund TP-REVIEW35 sudah ditransfer', message: ownerCtx.message });
+  assert.match(lastBody(), /Refund manual dicatat/);
+  assert.equal(db.getPendingPurchase(ref).status, 'refunded_manual');
+  const mutations = db.listCreditMutations();
+  assert.ok(mutations.some((item) => item.type === 'credit' && item.amount === 5000));
+  assert.ok(mutations.some((item) => item.type === 'refund' && item.refId === ref));
+});
+
+await test('review 36: approval manual merekam nominal, metode, dan bukti untuk audit', async () => {
+  const manualService = await import('../src/services/manualOrderService.js');
+  const prev = config.payment.manual.deductAfterApproval;
+  config.payment.manual.deductAfterApproval = false;
+  try {
+    const ref = 'MO-REVIEW36';
+    db.addManualOrder({
+      refId: ref,
+      jid: 'user36@s.whatsapp.net',
+      status: 'waiting_approval',
+      approvalStatus: 'pending',
+      itemName: 'Produk',
+      total: 15000,
+      quantity: 1,
+      orderSnapshot: {},
+      proofCaption: 'transfer 15rb'
+    });
+    const ownerCtx = makeCtx('6281234567890@s.whatsapp.net');
+    sent.length = 0;
+    await manualService.approveManualOrder(ownerCtx, ref);
+    const record = db.getManualOrder(ref);
+    assert.equal(record.status, 'approved');
+    assert.equal(record.paidAmount, 15000);
+    assert.equal(record.paymentMethod, 'manual');
+    assert.equal(record.proofCaption, 'transfer 15rb');
+  } finally {
+    config.payment.manual.deductAfterApproval = prev;
+  }
+});
+
+await test('review 37: selisih nominal gateway dengan tagihan dicatat dan diberi tahu owner', async () => {
+  const { handlePaid } = await import('../src/services/paymentService.js');
+  const ref = 'TP-MISMATCH-REVIEW37';
+  const record = db.addPendingPurchase({
+    topupRefId: ref,
+    jid: 'user37@s.whatsapp.net',
+    status: 'pending',
+    need: 20000,
+    orderPrice: 20000,
+    mode: 'customer_topup',
+    orderSnapshot: { row: { id: 1001, displayName: 'Produk', price: 20000 }, quantity: 1 }
+  });
+  sent.length = 0;
+  await handlePaid(record, { price: 11000, amount: 11500 }, { api, sock, logger });
+  const updated = db.getPendingPurchase(ref);
+  assert.equal(updated?.priceMismatch, -9000, 'selisih dicatat di record');
+  assert.ok(sent.some((entry) => /Nominal gateway/.test(payloadText(entry))), 'owner diberi tahu selisih nominal');
+});
+
+await test('review 38: cek harga final aman untuk open denom (pakai provider_qty, tidak dobel qty)', async () => {
+  const { selectChannelForOrder } = await import('../src/services/paymentService.js');
+  const catalog = normalizeCatalog(catalogPayload);
+  const row = catalog.find((item) => String(item.id) === '3342');
+  assert.ok(row?.providerMeta?.openDenom, 'row open denom dikenali');
+  const detailCalls = [];
+  const topupCalls = [];
+  const texts = [];
+  const fakeApi = {
+    async channels() {
+      return {
+        data: [
+          { service: 'QRIS_CUSTOM', name: 'QRIS Custom', type: 'qris', minimum: 10000, maximum: 5000000, fee_flat: 0, fee_percentage: 0.7, status: 'on' }
+        ]
+      };
+    },
+    async itemDetail(id, opts) {
+      detailCalls.push({ id, opts });
+      return { data: { id, price: 6000 } };
+    },
+    async topupBalance(body) {
+      topupCalls.push(body);
+      return {
+        data: {
+          ref_id: body.refId,
+          amount: body.amount + 100,
+          price: body.amount,
+          status: 'pending',
+          payment_link: 'https://pay.test/review38',
+          qr_link: null,
+          expired_at: new Date(Date.now() + 600000).toISOString()
+        }
+      };
+    }
+  };
+  const ctx = {
+    jid: 'review38@s.whatsapp.net',
+    api: fakeApi,
+    logger,
+    sock: null,
+    async sendText(text) {
+      texts.push(String(text));
+    },
+    async sendButtons(payload) {
+      texts.push(String(payload.body || payload.title || ''));
+    },
+    async sendList(payload) {
+      texts.push(String(payload.body || payload.title || ''));
+    },
+    async sendImage() {}
+  };
+  const order = {
+    row,
+    quantity: 1,
+    fields: { provider_qty: 10000 },
+    providerQty: 10000,
+    price: 6000,
+    orderPrice: 16000,
+    topupCredit: 0,
+    paymentFlow: 'customer_topup',
+    autoStrategy: 'customer_topup'
+  };
+  const ok = await selectChannelForOrder(ctx, order, 'QRIS_CUSTOM');
+  assert.equal(ok, true, 'tagihan tetap dibuat');
+  assert.equal(detailCalls[0].id, 3342, 'cek detail memakai id item');
+  assert.equal(detailCalls[0].opts.quantity, 1, 'minta harga satuan');
+  assert.equal(detailCalls[0].opts.providerQty, 10000, 'provider_qty dikirim ke itemDetail');
+  assert.ok(!texts.some((text) => /berubah/.test(text)), 'harga open denom tidak dianggap berubah');
+  assert.equal(topupCalls[0].amount, 16000, 'nominal tagihan sesuai harga dasar + nominal provider');
+});
+
+await test('review 39: cek harga final memakai id varian dan mengalikan qty sekali saja', async () => {
+  const { selectChannelForOrder } = await import('../src/services/paymentService.js');
+  const catalog = normalizeCatalog(catalogPayload);
+  const row = catalog.find((item) => String(item.id) === '2002');
+  assert.ok(row, 'row varian ditemukan');
+  const detailCalls = [];
+  const topupCalls = [];
+  const texts = [];
+  const fakeApi = {
+    async channels() {
+      return {
+        data: [
+          { service: 'QRIS_CUSTOM', name: 'QRIS Custom', type: 'qris', minimum: 10000, maximum: 5000000, fee_flat: 0, fee_percentage: 0.7, status: 'on' }
+        ]
+      };
+    },
+    async itemDetail(id, opts) {
+      detailCalls.push({ id, opts });
+      return { data: { id, price: 21000 } };
+    },
+    async topupBalance(body) {
+      topupCalls.push(body);
+      return { data: { ref_id: body.refId, amount: body.amount, price: body.amount, status: 'pending' } };
+    }
+  };
+  const ctx = {
+    jid: 'review39@s.whatsapp.net',
+    api: fakeApi,
+    logger,
+    sock: null,
+    async sendText(text) {
+      texts.push(String(text));
+    },
+    async sendButtons(payload) {
+      texts.push(String(payload.body || payload.title || ''));
+    },
+    async sendList(payload) {
+      texts.push(String(payload.body || payload.title || ''));
+    },
+    async sendImage() {}
+  };
+  const order = {
+    row: { ...row, price: 19000 },
+    quantity: 2,
+    fields: {},
+    price: 19000,
+    orderPrice: 19000,
+    topupCredit: 0,
+    paymentFlow: 'customer_topup',
+    autoStrategy: 'customer_topup'
+  };
+  const { setSession } = await import('../src/state.js');
+  setSession(orderKey('review39@s.whatsapp.net'), order);
+  const ok = await selectChannelForOrder(ctx, order, 'QRIS_CUSTOM');
+  assert.equal(ok, false, 'minta user pilih ulang setelah harga berubah');
+  assert.equal(detailCalls[0].id, 2002, 'cek detail memakai id varian, bukan id produk');
+  assert.equal(detailCalls[0].opts.quantity, 1, 'minta harga satuan');
+  assert.ok(texts.some((text) => /berubah/.test(text) && /42\.000/.test(text)), 'total baru 2 x 21.000 = 42.000');
+  assert.equal(topupCalls.length, 0, 'tidak ada tagihan dibuat saat harga berubah');
+  const session = getSession(orderKey('review39@s.whatsapp.net'));
+  assert.equal(session?.orderPrice, 42000, 'harga baru disimpan di sesi');
+  assert.equal(session?.row?.price, 21000, 'harga satuan baru disimpan di row sesi');
+});
+
+await test('review 40: host webhook default 0.0.0.0 agar deployment langsung tetap jalan', async () => {
+  assert.equal(config.payment.webhook.host, '0.0.0.0');
+});
+
+await test('review 41: identitas sesi di grup memakai jid pengirim, bukan jid grup', async () => {
+  const { userJidOf } = await import('../src/helpers.js');
+  const { ownershipAllowed } = await import('../src/transactions-service.js');
+  const groupCtx = { jid: GROUP_JID, userJid: '628900000041@s.whatsapp.net' };
+  assert.equal(userJidOf(groupCtx), '628900000041@s.whatsapp.net', 'grup memakai jid pengirim');
+  assert.equal(userJidOf({ jid: '628900000042@s.whatsapp.net' }), '628900000042@s.whatsapp.net', 'privat tetap jid chat');
+  assert.equal(
+    ownershipAllowed(groupCtx, { jid: '628900000042@s.whatsapp.net' }),
+    false,
+    'anggota lain tidak boleh melihat transaksi'
+  );
+  assert.equal(ownershipAllowed(groupCtx, { jid: '628900000041@s.whatsapp.net' }), true, 'pemilik tetap boleh');
 });
 
 Object.assign(config.jadibot, JB_ORIGINAL);

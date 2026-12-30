@@ -136,12 +136,16 @@ export class SekaliPayClient {
   }
 
   async topupBalance({ refId, code, amount }) {
+    const nominal = Number(amount);
+    if (!Number.isFinite(nominal) || nominal <= 0) {
+      throw new SekaliPayError('Nominal top up tidak valid.', { code: 'INVALID_AMOUNT' });
+    }
     return this.request('/v1/balance', {
       method: 'POST',
       body: {
         ref_id: refId || makeRefId('TP'),
         code,
-        amount: Number(amount)
+        amount: nominal
       }
     });
   }
@@ -282,6 +286,7 @@ export class SekaliPayClient {
     const finalRefId = refId || makeRefId('WA');
     const cart = {
       item_id: Number(itemId),
+      ...(variantId ? { variant_id: Number(variantId) } : {}),
       quantity: Number(quantity)
     };
 
