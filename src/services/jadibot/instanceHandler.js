@@ -208,8 +208,7 @@ export function instanceMenuText(record, now = Date.now(), info = {}) {
       status: record.status,
       days,
       active,
-      expiresAt: formatDate(record.expiresAt),
-      fitur: PUBLIC_COMMANDS.size + GATEWAY_COMMANDS.size + (info.owner ? OWNER_COMMANDS.size : 0)
+      expiresAt: formatDate(record.expiresAt)
     }
   });
 }

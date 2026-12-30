@@ -371,7 +371,9 @@ export function featureMenuText({ prefix = config.bot.prefix, all = false, owner
     if (!commands.length) continue;
     const lines = [`*${group.title}*${group.ownerOnly && !owner ? ' _(khusus owner)_' : ''}`];
     if (compact) {
-      lines.push(`• ${commands.map((entry) => `${prefix}${entry.cmd}`).join(' ')}`);
+      for (const line of wrapMenuCommands(commands.map((entry) => `${prefix}${entry.cmd}`))) {
+        lines.push(`• ${line}`);
+      }
     } else {
       for (const entry of commands) {
         lines.push(`• ${prefix}${entry.cmd} — ${entry.desc.replace(/!/g, prefix)}`);
@@ -770,9 +772,12 @@ export function buildMenuText({
           `┃ └ ◦ Masa aktif : ${instance.expiresAt} WIB`,
           '┃',
           '┃ *╭─ 乂 P E R I N T A H*',
-          `┃ ◦ Perintah toko: ${prefix}store, ${prefix}checkout <id> [jumlah], ${prefix}stok`,
-          `┃ ◦ Perintah pemilik: ${prefix}tambahproduk, ${prefix}editproduk, ${prefix}hapusproduk, ${prefix}setkategori, ${prefix}setgambar, ${prefix}daftarproduk, ${prefix}orderlist, ${prefix}orderdone, ${prefix}orderbatal, ${prefix}jadibotkey`,
-          `┃ ◦ Perintah info: ${prefix}bantuan`,
+          '┃ ◦ Perintah Toko',
+          ...wrapMenuCommands(['store', 'checkout', 'stok'].map((name) => `${prefix}${name}`)).map((line) => `┃   ${line}`),
+          '┃ ◦ Perintah Pemilik',
+          ...wrapMenuCommands(['tambahproduk', 'editproduk', 'hapusproduk', 'setkategori', 'setgambar', 'daftarproduk', 'orderlist', 'orderdone', 'orderbatal'].map((name) => `${prefix}${name}`)).map((line) => `┃   ${line}`),
+          '┃ ◦ Perintah Info',
+          ...wrapMenuCommands(['bantuan', 'jadibotkey'].map((name) => `${prefix}${name}`)).map((line) => `┃   ${line}`),
           '┃'
         ]
       : []),
