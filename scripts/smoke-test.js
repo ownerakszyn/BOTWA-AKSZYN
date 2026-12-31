@@ -7370,6 +7370,297 @@ await test('review 53: !jadibotconfirm bisa tanpa ID (balas bukti), tanpa prefix
 
 Object.assign(config.jadibot, JB_ORIGINAL);
 
+await test('review 54: plugin bot utama berjalan di bot instance dengan identitas dan data terpisah', async () => {
+  const number = '6287700001801';
+  const ownerJid = '6287700001802@s.whatsapp.net';
+  db.setJbInstance(number, {
+    ownerJid,
+    ownerNumber: '6287700001802',
+    number,
+    status: 'ACTIVE',
+    plan: 'bulanan',
+    trialUsed: true,
+    storeActive: false,
+    prefix: '#',
+    expiresAt: Date.now() + 30 * 86_400_000
+  });
+  const sent = [];
+  const sock = {
+    user: { id: `${number}@s.whatsapp.net` },
+    async sendMessage(jid, payload) {
+      sent.push({ jid, payload });
+      return { key: { id: `m-${sent.length}` } };
+    }
+  };
+  const bodyText = () =>
+    sent
+      .map(({ payload }) => (typeof payload === 'string' ? payload : payload.text || payload.caption || JSON.stringify(payload)))
+      .join('\n');
+  const send = (text, jid = '6287700001802@s.whatsapp.net') =>
+    handleInstanceCommand({
+      record: db.getJbInstance(number),
+      message: { key: { remoteJid: jid, fromMe: false }, pushName: 'Tes', message: { conversation: text } },
+      reply: async (payload) => sock.sendMessage(jid, typeof payload === 'string' ? { text: payload } : payload),
+      sock,
+      logger,
+      now: Date.now()
+    });
+
+  // Prefix instance dipakai plugin (bukan prefix bot utama).
+  sent.length = 0;
+  await send('#calc 2+3');
+  assert.match(bodyText(), /2\+3.*\*5\*/, 'kalkulator jalan di instance dengan prefix instance');
+
+  // Fitur tetap jalan walau add-on Store nonaktif.
+  sent.length = 0;
+  await send('#qrcode halo');
+  assert.ok(sent.some(({ payload }) => payload.image), 'qrcode menghasilkan gambar di instance');
+
+  // Data stateful (todo) ber-scope instance: tidak muncul di setelan bot utama.
+  sent.length = 0;
+  await send('#todo add beli galon');
+  assert.match(bodyText(), /Tugas ditambahkan/);
+  assert.equal(db.getSetting(`tools.todo.${ownerJid}`), null, 'todo instance tidak bocor ke bot utama');
+  sent.length = 0;
+  await send('#todo list');
+  assert.match(bodyText(), /beli galon/);
+
+  // Baris menu inst:cmd menjalankan perintah di instance.
+  sent.length = 0;
+  await handleInstanceCommand({
+    record: db.getJbInstance(number),
+    message: {
+      key: { remoteJid: ownerJid, fromMe: false },
+      message: { listResponseMessage: { singleSelectReply: { selectedRowId: 'inst:cmd:calc' }, title: 'calc' } }
+    },
+    reply: async (payload) => sock.sendMessage(ownerJid, typeof payload === 'string' ? { text: payload } : payload),
+    sock,
+    logger
+  });
+  assert.match(bodyText(), /#calc/, 'tombol submenu menjalankan perintah instance');
+
+  // Perintah khusus bot utama (toko global) tidak pretend jalan: diarahkan ke bot utama.
+  sent.length = 0;
+  await send('#katalog');
+  assert.match(bodyText(), /bot utama/i);
+
+  // Helper config/state di luar scope tetap memakai nilai bot utama.
+  assert.equal(db.getSetting('channel.current'), null);
+});
+
+await test('review 55: !jadibot bisa dipakai di bot instance, perintah owner bot utama tetap terkunci', async () => {
+  const number = '6287700001811';
+  const ownerJid = '6287700001812@s.whatsapp.net';
+  db.setJbInstance(number, {
+    ownerJid,
+    ownerNumber: '6287700001812',
+    number,
+    status: 'ACTIVE',
+    plan: 'bulanan',
+    trialUsed: true,
+    storeActive: false,
+    prefix: '#',
+    expiresAt: Date.now() + 30 * 86_400_000
+  });
+  const sent = [];
+  const sock = {
+    user: { id: `${number}@s.whatsapp.net` },
+    async sendMessage(jid, payload) {
+      sent.push({ jid, payload });
+      return { key: { id: `m-${sent.length}` } };
+    }
+  };
+  const bodyText = () =>
+    sent
+      .map(({ payload }) => (typeof payload === 'string' ? payload : payload.text || payload.caption || JSON.stringify(payload)))
+      .join('\n');
+  const send = (text, jid = ownerJid) =>
+    handleInstanceCommand({
+      record: db.getJbInstance(number),
+      message: { key: { remoteJid: jid, fromMe: false }, pushName: 'Tes', message: { conversation: text } },
+      reply: async (payload) => sock.sendMessage(jid, typeof payload === 'string' ? { text: payload } : payload),
+      sock,
+      logger,
+      now: Date.now()
+    });
+
+  // !jadibot tidak lagi ditolak: plugin jadibot mengirim menu jadi bot di chat instance.
+  sent.length = 0;
+  await send('#jadibot');
+  const menuText = bodyText();
+  assert.match(menuText, /Menu Jadi Bot/, 'menu jadi bot terkirim di instance');
+  assert.ok(menuText.includes('jb:pairing') && menuText.includes('jb:qr'), 'pilihan pairing dan QR ada');
+
+  // Interaksi jb: dari chat instance diteruskan ke plugin jadibot.
+  sent.length = 0;
+  await handleInstanceCommand({
+    record: db.getJbInstance(number),
+    message: {
+      key: { remoteJid: ownerJid, fromMe: false },
+      message: { listResponseMessage: { singleSelectReply: { selectedRowId: 'jb:bantuan' }, title: 'Bantuan' } }
+    },
+    reply: async (payload) => sock.sendMessage(ownerJid, typeof payload === 'string' ? { text: payload } : payload),
+    sock,
+    logger
+  });
+  assert.match(bodyText(), /Bantuan Jadi Bot/, 'interaksi jb: berjalan di instance');
+
+  // Perintah owner bot utama tidak boleh dijalankan pemilik instance.
+  sent.length = 0;
+  await send('#listjadibot');
+  assert.match(bodyText(), /khusus owner bot/i, 'pemilik instance tidak bisa melihat semua instance');
+  sent.length = 0;
+  await send('#stopjadibotall');
+  assert.match(bodyText(), /khusus owner bot/i, 'pemilik instance tidak bisa menghentikan semua instance');
+
+  // Owner bot utama tetap boleh.
+  const mainOwner = `${config.owner.numbers[0]}@s.whatsapp.net`;
+  sent.length = 0;
+  await send('#listjadibot', mainOwner);
+  const ownerText = bodyText();
+  assert.doesNotMatch(ownerText, /khusus owner bot/i, 'owner bot utama tidak ditolak');
+  assert.match(ownerText, /Daftar Jadibot|Belum ada instance/);
+});
+
+await test('review 56: perintah hasil migrasi penuh jalan dengan prefix dan data bot ini', async () => {
+  const { default: migrasiPlugin } = await import('../src/plugins/migrasi.js');
+  const { FEATURE_GROUPS } = await import('../src/plugins/menu.js');
+  const { getMigrasiPlugins, getMigrasiFailures } = await import('../src/migrasi/loader.js');
+  await migrasiPlugin.init();
+
+  const replies = [];
+  const sock = {
+    async sendMessage(jid, payload) {
+      replies.push(payload.text || '');
+      return { key: { id: `m-${replies.length}` } };
+    }
+  };
+  const makeCtx = (sender = '6281111111111@s.whatsapp.net') => ({
+    sock,
+    jid: '6282222222222@s.whatsapp.net',
+    sender,
+    userJid: sender,
+    message: { key: { remoteJid: '6282222222222@s.whatsapp.net', fromMe: false }, pushName: 'Tes', message: { conversation: '' } },
+    mentionedJids: [],
+    isGroup: false,
+    reply: async (text) => replies.push(String(text)),
+    react: async () => null
+  });
+  const send = async (text, ctx = makeCtx()) => migrasiPlugin.onMessage(ctx, { text });
+
+  assert.equal(await send(`${config.bot.prefix}cekbaik`), true, 'perintah cekbaik dikenali');
+  assert.match(replies.at(-1), /kebaikan/i, 'cekbaik membalas hasil cek');
+
+  assert.equal(await send(`${config.bot.prefix}rate wajahku`), true, 'perintah rate dikenali');
+  assert.match(replies.at(-1), /Rating dari aku/i, 'rate membalas penilaian');
+
+  assert.equal(await send(`${config.bot.prefix}baik`), true, 'alias cekbaik dikenali');
+  assert.equal(await send('bukan perintah'), false, 'teks biasa tidak ditangani');
+
+  // Perintah bot lama (cekjodoh) tetap milik plugin lama, bukan hasil migrasi.
+  const migrasiNames = new Set(getMigrasiPlugins().map((plugin) => plugin.config.name));
+  assert.equal(migrasiNames.has('cekjodoh'), false, 'cekjodoh tidak didaftarkan ganda');
+  assert.ok(migrasiNames.has('cekbaik') && migrasiNames.has('rate'), 'perintah batch 1 tetap termuat');
+  assert.ok(migrasiNames.size > 900, `perintah migrasi penuh termuat (${migrasiNames.size})`);
+  assert.equal(getMigrasiFailures().length, 0, 'tidak ada plugin migrasi yang gagal dimuat');
+
+  const menuCommands = new Set(FEATURE_GROUPS.flatMap((group) => group.commands.map((entry) => entry.cmd)));
+  assert.ok([...migrasiNames].every((name) => menuCommands.has(name)), 'semua perintah migrasi tampil di menu');
+  assert.equal(FEATURE_GROUPS.some((group) => group.key === 'migrasi'), false, 'baris menu utama tidak bertambah');
+});
+
+await test('review 57: menu dengan semua perintah migrasi tetap di batas WhatsApp', async () => {
+  const { default: migrasiPlugin } = await import('../src/plugins/migrasi.js');
+  const { buildMenuText, groupMenuText, featureMenuText, buildMenuSections } = await import('../src/plugins/menu.js');
+  await migrasiPlugin.init();
+  const menuBody = buildMenuText({ owner: true, isGroup: false, pushName: 'Tes', senderNumber: '628111' });
+  const groupBody = groupMenuText();
+  const featureBody = featureMenuText({ all: true, compact: true, prefix: config.bot.prefix });
+  // Batas pesan teks WhatsApp 65.536 karakter.
+  for (const [label, body] of [['menu utama', menuBody], ['menu grup', groupBody], ['daftar fitur', featureBody]]) {
+    assert.ok(Buffer.byteLength(body, 'utf8') <= 65536, `${label} maksimal 65.536 byte`);
+  }
+  sent.length = 0;
+  await sendList(sock, '6282222222222@s.whatsapp.net', {
+    title: config.menu.title,
+    body: menuBody,
+    footer: 'footer',
+    buttonText: 'Buka Menu',
+    sections: buildMenuSections({ owner: true, page: 0 })
+  });
+  const interactive = sent.at(-1).payload.interactive;
+  assert.ok(interactive.body.length <= 1024, 'body list maksimal 1024 karakter');
+  assert.ok(interactive.header.title.length <= 60, 'judul list maksimal 60 karakter');
+  assert.ok(String(interactive.footer).length <= 60, 'footer list maksimal 60 karakter');
+  const rows = interactive.nativeFlow.buttons[0].sections.flatMap((section) => section.rows);
+  assert.ok(rows.length <= 10, 'baris list maksimal 10');
+  assert.ok(rows.every((row) => row.title.length <= 24 && (row.description || '').length <= 72));
+});
+
+await test('review 58: perwakilan handler dari beberapa kategori migrasi berjalan lewat bridge', async () => {
+  const { default: migrasiPlugin } = await import('../src/plugins/migrasi.js');
+  await migrasiPlugin.init();
+  const replies = [];
+  const sock = {
+    async sendMessage(jid, payload) {
+      replies.push(payload.text || payload.caption || '');
+      return { key: { id: `m-${replies.length}` } };
+    }
+  };
+  const makeCtx = () => ({
+    sock,
+    jid: '6283333333333@s.whatsapp.net',
+    sender: '6281111111112@s.whatsapp.net',
+    userJid: '6281111111112@s.whatsapp.net',
+    message: { key: { remoteJid: '6283333333333@s.whatsapp.net', fromMe: false }, pushName: 'Tes', message: { conversation: '' } },
+    mentionedJids: [],
+    isGroup: false,
+    reply: async (text) => replies.push(String(text)),
+    react: async () => null,
+    isOwner: false
+  });
+  const send = async (text) => {
+    replies.length = 0;
+    const handled = await migrasiPlugin.onMessage(makeCtx(), { text: `${config.bot.prefix}${text}` });
+    return { handled, text: replies.join('\n') };
+  };
+
+  const kalkulator = await send('kalkulatormbg 2+3');
+  assert.equal(kalkulator.handled, true);
+  assert.match(kalkulator.text, /KALKULATOR MBG/i, 'tools: kalkulatormbg membalas hitungan');
+
+  const apakah = await send('apakah aku bisa kaya');
+  assert.equal(apakah.handled, true);
+  assert.match(apakah.text, /apakah aku bisa kaya\?/i, 'fun: apakah memakai teks pengguna');
+
+  const tebakkata = await send('tebakkata');
+  assert.equal(tebakkata.handled, true);
+  assert.match(tebakkata.text, /TEBAK KATA/i, 'game: tebakkata memakai data lokal');
+
+  const cekganteng = await send('cekganteng');
+  assert.equal(cekganteng.handled, true);
+  assert.match(cekganteng.text, /kegantengan/i, 'cek: cekganteng membalas skor');
+
+  const asahotak = await send('asahotak');
+  assert.equal(asahotak.handled, true);
+  assert.match(asahotak.text, /ASAH OTAK/i, 'game: asahotak memulai soal');
+
+  const crypto = await send('crypto');
+  assert.equal(crypto.handled, true);
+  assert.match(crypto.text, /CEK HARGA CRYPTO/i, 'tools: crypto tanpa argumen menampilkan bantuan');
+
+  const level = await send('level');
+  assert.equal(level.handled, true);
+  assert.match(level.text, /LEVEL INFO/i, 'user: level menampilkan profil');
+
+  const toprole = await send('toprole');
+  assert.equal(toprole.handled, true);
+  assert.match(toprole.text, /TOP ROLE LEADERBOARD/i, 'rpg: toprole menampilkan papan peringkat');
+
+  const unknown = await send('tidakadasamasekali');
+  assert.equal(unknown.handled, false, 'perintah tak dikenal tidak ditangani');
+});
+
 console.log(`\n${passed} test lulus, ${failures.length} gagal.`);
 if (failures.length) {
   for (const failure of failures) {

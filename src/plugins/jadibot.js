@@ -57,6 +57,13 @@ const ORDER_ID_RE = /JBS?-\d{8}-\d{6}-[A-F0-9]{6}/i;
 
 const normalizeOrderId = (value = '') => String(value || '').trim().replace(/^[`*_"'\s]+|[`*_"'\s]+$/g, '').toUpperCase();
 
+// Perintah khusus owner bot. Di bot instance, yang boleh hanya owner bot utama
+// agar instance tidak bisa menghentikan atau mengonfirmasi order instance lain.
+const isJadibotOwner = (ctx = {}) => {
+  if (ctx.isInstance) return Boolean(ctx.isMainOwner);
+  return Boolean(ctx.isOwner);
+};
+
 // Cari ID order di teks pesan atau pesan yang dibalas (mis. owner reply bukti).
 function orderIdFromMessage(message) {
   const content = message?.message || {};
@@ -532,10 +539,13 @@ async function sendOwnersProof(ctx, order, { buffer, type, mimetype, ext, captio
   const buttonBody =
     `🧾 Order manual *${order.id}* menunggu konfirmasi.\n` +
     `Nomor bot: ${order.number}\nPaket: ${order.paket} (${formatRupiah(order.harga)})`;
-  for (const number of config.owner.numbers || []) {
+  // Dari bot instance, bukti dan tombol konfirmasi dikirim ke owner bot utama.
+  const ownerNumbers = ctx.isInstance ? ctx.mainOwnerNumbers || [] : config.owner.numbers || [];
+  const ownerSock = ctx.isInstance ? getJadibotRuntime()?.getSock?.() || ctx.sock : ctx.sock;
+  for (const number of ownerNumbers) {
     const jid = `${number}@s.whatsapp.net`;
     try {
-      if (ctx.sock?.sendMessage) await ctx.sock.sendMessage(jid, payload, { antiban: false });
+      if (ownerSock?.sendMessage) await ownerSock.sendMessage(jid, payload, { antiban: false });
       else await ctx.sendText(caption);
     } catch {
       try {
@@ -546,9 +556,9 @@ async function sendOwnersProof(ctx, order, { buffer, type, mimetype, ext, captio
     }
     // Tombol cepat untuk owner; perintah teks !jadibotconfirm tetap berlaku.
     try {
-      if (ctx.sock?.sendMessage) {
+      if (ownerSock?.sendMessage) {
         await sendButtons(
-          ctx.sock,
+          ownerSock,
           jid,
           {
             title: '💳 Konfirmasi Pembayaran',
@@ -640,7 +650,7 @@ async function handleManualProof(ctx, order, prefix) {
 }
 
 async function handleOwnerCommand(ctx, cmd, rest, prefix) {
-  if (!ctx.isOwner) {
+  if (!isJadibotOwner(ctx)) {
     await ctx.sendText('❌ Perintah ini khusus owner bot.');
     return true;
   }
@@ -1008,7 +1018,7 @@ async function handleInteraction(ctx, id) {
     return true;
   }
   if (parts[1] === 'confirm' || parts[1] === 'reject') {
-    if (!ctx.isOwner) {
+    if (!isJadibotOwner(ctx)) {
       await ctx.sendText('❌ Perintah ini khusus owner bot.');
       return true;
     }
@@ -1205,7 +1215,7 @@ export default {
     if (parsed.cmd === 'jadibotkey') {
       const ownerMatch = parsed.rest.match(/^(\+?\d[\d\s-]{6,})\s+(on|off|reset)$/i);
       if (ownerMatch) {
-        if (!ctx.isOwner) {
+        if (!isJadibotOwner(ctx)) {
           await ctx.sendText('❌ Perintah ini khusus owner bot.');
           return true;
         }

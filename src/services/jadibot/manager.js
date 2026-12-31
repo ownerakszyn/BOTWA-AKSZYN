@@ -14,6 +14,7 @@ import { extractInteraction, footerText, formatRupiah, getText, sendButtons, sen
 import { renderQrPng } from '../qrImage.js';
 import { createSessionStore } from './sessionStore.js';
 import { handleInstanceCommand } from './instanceHandler.js';
+import { runInstanceGroupParticipants } from './instancePipeline.js';
 import { findJbPlan, jbPlans, normalizeJbNumber, isValidJbNumber } from './payment.js';
 import { createBaileysSocket } from './baileysFactory.js';
 import { emptyGateway } from './gatewayVault.js';
@@ -706,6 +707,26 @@ export function createJadibotManager({
     inst.socket.on('open', () => void handleOpen(inst));
     inst.socket.on('close', (info) => handleClose(inst, info || {}));
     inst.socket.on('message', (message) => handleInstanceMessage(inst, message));
+    inst.socket.on('group-participants', (event) => handleInstanceGroupParticipants(inst, event));
+  }
+
+  function handleInstanceGroupParticipants(inst, event) {
+    try {
+      if (!inst || !event || !inst.ready) return;
+      const record = db.getJbInstance(inst.key);
+      if (!activeStatus(record)) return;
+      const currentSocket = inst.socket;
+      runInstanceGroupParticipants({
+        record,
+        event,
+        socket: currentSocket,
+        logger: instanceLogger(inst.number)
+      }).catch((error) =>
+        writeLog(inst.number, 'error', 'gagal memproses update peserta grup', { error: error?.message })
+      );
+    } catch (error) {
+      writeLog(inst?.number, 'error', 'error tak tertangkap update peserta grup', { error: error?.message });
+    }
   }
 
   async function createInstance({ key, ownerJid, number, mode, pairingPhone = '', restoreSession = true }) {
@@ -1061,9 +1082,12 @@ export function createJadibotManager({
       const isMenuChoice = Boolean(
         interaction?.id?.startsWith('inst:') ||
         interaction?.id?.startsWith('menu:') ||
-        interaction?.id?.startsWith('admin:')
+        interaction?.id?.startsWith('admin:') ||
+        interaction?.id?.startsWith('jb:')
       );
-      if (!text && !isMenuChoice) return;
+      // Pesan media (gambar/video/stiker) tetap diteruskan agar plugin bisa memproses.
+      const hasContent = Boolean(message?.message && Object.keys(message.message).length);
+      if (!text && !isMenuChoice && !hasContent) return;
       // Pesan fromMe dari akun bot: teruskan ke handler dengan flag isOwnerDevice,
       // tetapi abaikan pesan yang bukan perintah agar balasan bot tidak memicu loop.
       if (fromMe && !isMenuChoice && !/^[.*?!$#/][a-z0-9]+/i.test(text.trim())) return;
@@ -1094,7 +1118,10 @@ export function createJadibotManager({
               // Menu instance dikirim seperti bot utama: kartu info + gambar + list.
               sendList: (payload) => sendList(currentSocket, jid, payload, message),
               now: now(),
-              isOwnerDevice: fromMe
+              isOwnerDevice: fromMe,
+              // Pipeline plugin bot utama dengan socket, prefix, dan owner instance.
+              sock: currentSocket,
+              logger: instanceLogger(inst.number)
             });
           } catch (error) {
             writeLog(inst.number, 'error', 'gagal memproses pesan instance', { error: error?.message });

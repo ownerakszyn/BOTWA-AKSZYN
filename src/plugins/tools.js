@@ -43,7 +43,6 @@ const COMMANDS = new Set([
   'todo'
 ]);
 
-const PREFIX = config.bot.prefix || '!';
 const TODO_LIMIT = 50;
 const POMODORO_MAX_MIN = 120;
 const pomodoroTimers = new Map();
@@ -132,7 +131,7 @@ export default {
     const parsed = parseCommand(text);
     if (!parsed || !COMMANDS.has(parsed.cmd)) return false;
     const { cmd, body, args } = parsed;
-    const prefix = PREFIX;
+    const prefix = config.bot.prefix || '!';
 
     try {
       // ---------- calc ----------

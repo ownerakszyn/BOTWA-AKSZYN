@@ -4,6 +4,7 @@
  * Semua setelan per grup disimpan lewat groupStore (database JSON).
  */
 import db from '../db.js';
+import { currentScope } from './scope.js';
 import {
   collectBotIds,
   digitsOf,
@@ -319,7 +320,7 @@ function clearScheduleTimer(jid) {
 }
 
 async function applyScheduleAction(jid, action) {
-  const sock = sockProvider();
+  const sock = currentScope()?.getSock?.() || sockProvider();
   if (!sock || typeof sock.groupSettingUpdate !== 'function') return false;
   try {
     await sock.groupSettingUpdate(jid, action === 'open' ? 'not_announcement' : 'announcement');

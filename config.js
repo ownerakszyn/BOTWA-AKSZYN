@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { currentScope } from './src/services/scope.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -492,4 +493,31 @@ const config = {
   }
 };
 
-export default config;
+// Nilai bot utama tanpa scope. Dipakai untuk mengenali owner bot utama saat
+// scope instance aktif.
+export const baseConfig = config;
+
+// Saat bot jadibot memproses pesan (scope aktif), prefix, nama bot, dan nomor
+// owner dibaca dari instance. Di luar scope, nilai bot utama dipakai apa adanya.
+const scopedConfig = new Proxy(config, {
+  get(target, prop, receiver) {
+    const scope = currentScope();
+    if (scope) {
+      if (prop === 'bot') {
+        return new Proxy(target.bot, {
+          get(bot, key) {
+            if (key === 'prefix' && scope.prefix) return scope.prefix;
+            if (key === 'name' && scope.botName) return scope.botName;
+            return bot[key];
+          }
+        });
+      }
+      if (prop === 'owner' && scope.ownerNumbers) {
+        return { ...target.owner, numbers: scope.ownerNumbers };
+      }
+    }
+    return Reflect.get(target, prop, receiver);
+  }
+});
+
+export default scopedConfig;

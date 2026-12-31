@@ -25,6 +25,7 @@ import {
   instanceGatewayStatus
 } from './payment.js';
 import { createKeyAttemptLimiter, gatewayStatusDetail, keyGuideText } from './gatewayCommands.js';
+import { runInstanceMessage } from './instancePipeline.js';
 import { buildMenuText, buildMenuItems, paginateMenuItems, buildFeatureListSections, commandGuide, featureMenuText } from '../../plugins/menu.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -95,7 +96,11 @@ function instanceHelpText(prefix) {
     `• ${prefix}orderlist — daftar order toko`,
     `• ${prefix}orderdone <id> — tandai order selesai`,
     `• ${prefix}orderbatal <id> — batalkan order dan kembalikan stok`,
-    `• ${prefix}jadibotkey — atur API key payment gateway (wajib untuk order otomatis)`
+    `• ${prefix}jadibotkey — atur API key payment gateway (wajib untuk order otomatis)`,
+    '',
+    '*Fitur bot:*',
+    `• ${prefix}menu — buka semua fitur (tools, sticker, AI, hiburan, channel, fitur grup)`,
+    'Fitur bot utama ikut aktif di bot ini: kalkulator, QR, sticker, AI, hiburan, dan fitur grup.'
   ].join('\n');
 }
 
@@ -379,13 +384,20 @@ function handleSetGambar({ record, message, reply, prefix, rest, number, args, n
   })();
 }
 
-export function handleInstanceCommand({ record, message, reply, sendList, now = Date.now(), isOwnerDevice = false, ...args } = {}) {
+export function handleInstanceCommand({ record, message, reply, sendList, now = Date.now(), isOwnerDevice = false, sock = null, logger = null, ...args } = {}) {
   const text = String(getText(message) || '').trim();
   const prefix = record.prefix || config.jadibot?.prefix || '!';
   // Otorisasi: perintah pemilik hanya untuk ownerJid atau pesan fromMe akun bot.
   const ownerDigits = digitsOf(record.ownerJid);
   const senderDigits = digitsOf(message?.key?.participant || message?.key?.remoteJid || '');
   const isOwner = Boolean(isOwnerDevice) || (Boolean(ownerDigits) && senderDigits === ownerDigits);
+  // Jalankan perintah di pipeline plugin bot utama dengan identitas instance.
+  // Mengembalikan null jika tidak ada socket (mis. uji tanpa socket).
+  const runPlugins = (textValue, overrideText = textValue) => {
+    if (!sock || typeof sock.sendMessage !== 'function') return null;
+    const run = typeof args.runPipeline === 'function' ? args.runPipeline : runInstanceMessage;
+    return run({ record, message, socket: sock, logger, now, isOwnerDevice, text: overrideText });
+  };
 
   const interaction = extractInteraction(message);
   const interactionId = interaction?.id || '';
@@ -404,6 +416,9 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
       });
     if (id === 'menu:catalog') return clickCommand('store');
     if (id === 'menu:help') return clickCommand('bantuan');
+    if (id === 'menu:home' || id === 'menu:menu') {
+      return Promise.resolve(sendInstanceMenu({ record, message, reply, sendList, now, owner: isOwner })).then(() => true);
+    }
     if (id.startsWith('menu:page:')) {
       const page = Number(id.split(':')[2]) || 0;
       return Promise.resolve(sendInstanceMenu({ record, message, reply, sendList, now, owner: isOwner, page })).then(() => true);
@@ -419,8 +434,17 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
     }
     if (id.startsWith('menu:cmd:')) {
       const cmd = id.slice('menu:cmd:'.length);
-      reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini dijalankan di chat bot utama.`);
-      return true;
+      const pending = runPlugins(`${prefix}${cmd}`, `${prefix}${cmd}`);
+      if (!pending) {
+        reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini dijalankan di chat bot utama.`);
+        return true;
+      }
+      return Promise.resolve(pending).then((handled) => {
+        if (!handled) {
+          reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini khusus bot utama (tidak tersedia di bot instance).`);
+        }
+        return true;
+      });
     }
     if (id === 'admin:open') {
       reply('🛠️ Panel admin ada di bot utama. Buka *!admin* di chat bot utama.');
@@ -447,8 +471,17 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
     }
     if (choice.startsWith('cmd:')) {
       const cmd = choice.slice(4);
-      reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini dijalankan di chat bot utama.`);
-      return true;
+      const pending = runPlugins(`${prefix}${cmd}`, `${prefix}${cmd}`);
+      if (!pending) {
+        reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini dijalankan di chat bot utama.`);
+        return true;
+      }
+      return Promise.resolve(pending).then((handled) => {
+        if (!handled) {
+          reply(`${commandGuide(cmd, { prefix })}\n\nℹ️ Perintah ini khusus bot utama (tidak tersedia di bot instance).`);
+        }
+        return true;
+      });
     }
     const target = MENU_CHOICE_COMMANDS[choice];
     if (!target) return false;
@@ -463,7 +496,12 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
     });
   }
 
-  if (!text) return false;
+  if (!text) {
+    // Pesan media (gambar/video/stiker/dokumen) tetap diteruskan ke plugin.
+    const pending = runPlugins('', '');
+    if (!pending) return false;
+    return Promise.resolve(pending);
+  }
   const match = text.match(/^[.*?!$#/]([a-z0-9]+)(?:\s+([\s\S]*))?$/i);
   const cmd = match ? match[1].toLowerCase() : text.toLowerCase();
   const rest = match ? String(match[2] || '').trim() : '';
@@ -477,13 +515,25 @@ export function handleInstanceCommand({ record, message, reply, sendList, now = 
     return true;
   }
 
-  // Prefix dikenal tetapi command tidak ada: balas bantuan singkat, bukan diam.
-  if (match && !KNOWN_COMMANDS.has(cmd)) {
-    reply(compactHelp(prefix));
-    return true;
+  // Bukan perintah toko/gateway: coba jalankan lewat plugin bot utama (clone).
+  // Jika plugin tidak menangani, prefix dikenal dibalas bantuan singkat.
+  if (!KNOWN_COMMANDS.has(cmd)) {
+    const pending = runPlugins(text, text);
+    if (!pending) {
+      if (match) {
+        reply(compactHelp(prefix));
+        return true;
+      }
+      return false;
+    }
+    return Promise.resolve(pending).then((handled) => {
+      if (!handled && match) {
+        reply(compactHelp(prefix));
+        return true;
+      }
+      return handled;
+    });
   }
-
-  if (!KNOWN_COMMANDS.has(cmd)) return false;
 
   const isGatewayCmd = GATEWAY_COMMANDS.has(cmd);
   if ((OWNER_COMMANDS.has(cmd) || isGatewayCmd) && !isOwner) {

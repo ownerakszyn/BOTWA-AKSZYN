@@ -59,6 +59,7 @@ export async function createBaileysSocket({ number, sessionDir, logger }) {
     if (type !== 'notify') return;
     for (const message of messages || []) emit('message', message);
   });
+  socket.ev.on('group-participants.update', (event) => emit('group-participants', event));
 
   return {
     sendMessage: (jid, content, options) => socket.sendMessage(jid, content, options),
@@ -68,6 +69,7 @@ export async function createBaileysSocket({ number, sessionDir, logger }) {
       try {
         socket.ev.removeAllListeners('connection.update');
         socket.ev.removeAllListeners('messages.upsert');
+        socket.ev.removeAllListeners('group-participants.update');
         socket.ev.removeAllListeners('creds.update');
       } catch {
         // Abaikan.

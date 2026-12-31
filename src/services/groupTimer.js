@@ -3,6 +3,7 @@
  * Status timer disimpan di setelan grup agar dipulihkan setelah bot restart.
  */
 import db from '../db.js';
+import { currentScope } from './scope.js';
 import { updateGroupSettings } from './groupStore.js';
 
 export const MAX_GC_TIMER_MS = 7 * 86_400_000;
@@ -23,7 +24,8 @@ function clearTimer(jid) {
 }
 
 async function fireGcTimer(jid, action, attempt = 0) {
-  const sock = sockProvider();
+  // Timer dijadwalkan di dalam scope instance: pakai socket instance, bukan bot utama.
+  const sock = currentScope()?.getSock?.() || sockProvider();
   if (!sock || typeof sock.groupSettingUpdate !== 'function') {
     if (attempt < RETRY_MAX) {
       const retry = setTimeout(() => {

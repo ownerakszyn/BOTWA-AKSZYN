@@ -1,0 +1,102 @@
+import axios from "../../compat/vendor/axios.js";
+import { loadAssetBuffer } from "../../compat/lib/asset-manager.js";
+import moment from "../../compat/vendor/moment-timezone.js";
+import config from "../../adapters/config.js";
+import {
+  searchKota,
+  getTodaySchedule,
+  extractPrayerTimes,
+} from "../../compat/lib/sholat-api.js";
+import te from "../../compat/lib/error.js";
+import { saluranCtx } from "../../compat/lib/context.js";
+const pluginConfig = {
+  name: "jadwalsholat",
+  alias: ["sholat", "prayertime", "jadwalsolat", "waktusolat", "waktusholat"],
+  category: "religi",
+  description: "Menampilkan jadwal sholat real-time dari myquran.com",
+  usage: ".jadwalsholat <kota>",
+  example: ".jadwalsholat Jakarta",
+  isOwner: false,
+  isPremium: false,
+  isGroup: false,
+  isPrivate: false,
+  cooldown: 5,
+  energi: 0,
+  isEnabled: true,
+};
+async function handler(m, { sock }) {
+  const city = m.args.join(" ").trim() || "Jakarta";
+  m.react("🕌");
+  try {
+    const kota = await searchKota(city);
+    if (!kota) {
+      m.react("❌");
+      return m.reply(
+        `❌ *ɢᴀɢᴀʟ*\n\n> Kota "${city}" tidak ditemukan\n> Coba nama kabupaten/kota lain`,
+      );
+    }
+    const jadwalData = await getTodaySchedule(kota.id);
+    const times = extractPrayerTimes(jadwalData);
+    const lokasi = jadwalData.lokasi || kota.lokasi;
+    const daerah = jadwalData.daerah || "";
+    const today = moment.tz("Asia/Makassar").format("dddd, DD MMMM YYYY");
+    const saluranId = config.saluran?.id || "120363409557700746@newsletter";
+    const saluranName = config.saluran?.name || config.bot?.name || "Bot-Bot";
+    let thumbnail = null;
+    try {
+      thumbnail = await loadAssetBuffer("bot");
+    } catch {}
+    const caption = `🕌 *ᴊᴀᴅᴡᴀʟ sʜᴏʟᴀᴛ*
+╭⬡「 📍 *${lokasi}*
+┃ 📅 ${today}
+┃ 🗺️ ${daerah}
+⬡
+╭⬡「 ⏰ *ᴡᴀᴋᴛᴜ sʜᴏʟᴀᴛ*
+┃ 🌙 ɪᴍsᴀᴋ: \`${times.imsak}\`
+┃ 🌅 sᴜʙᴜʜ: \`${times.subuh}\`
+┃ ☀️ ᴛᴇʀʙɪᴛ: \`${times.terbit}\`
+┃ 🌤️ ᴅʜᴜʜᴀ: \`${times.dhuha}\`
+┃ 🌞 ᴅᴢᴜʜᴜʀ: \`${times.dzuhur}\`
+┃ 🌇 ᴀsʜᴀʀ: \`${times.ashar}\`
+┃ 🌆 ᴍᴀɢʜʀɪʙ: \`${times.maghrib}\`
+┃ 🌃 ɪsʏᴀ: \`${times.isya}\`
+⬡
+> _Sumber: myquran.com | Jangan lupa sholat ya! 🤲_`;
+    const adzanUrl = "https://kappa.lol/UD21bc";
+    let adzanBuffer;
+    try {
+      const res = await axios.get(adzanUrl, {
+        responseType: "arraybuffer",
+        timeout: 30000,
+      });
+      adzanBuffer = Buffer.from(res.data);
+    } catch {
+      adzanBuffer = null;
+    }
+    const contextInfo = saluranCtx();
+    if (adzanBuffer) {
+      await sock.sendMessage(
+        m.chat,
+        {
+          audio: adzanBuffer,
+          mimetype: "audio/mpeg",
+          ptt: false,
+          contextInfo,
+        },
+        { quoted: m },
+      );
+      await sock.sendMessage(m.chat, { text: caption }, { quoted: m });
+    } else {
+      await sock.sendMessage(
+        m.chat,
+        { text: caption, contextInfo },
+        { quoted: m },
+      );
+    }
+    m.react("✅");
+  } catch (error) {
+    m.react("☢");
+    m.reply(te(m.prefix, m.command, m.pushName));
+  }
+}
+export { pluginConfig as config, handler };

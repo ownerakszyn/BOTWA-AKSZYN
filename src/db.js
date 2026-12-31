@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import config from '../config.js';
+import { scopedDataKey, currentScope } from './services/scope.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -460,11 +461,11 @@ const db = {
 
   // ---------- Group settings (akszyn) ----------
   getGroup(jid) {
-    return data.groups[jid] || null;
+    return data.groups[scopedDataKey('group', jid)] || null;
   },
 
   setGroup(jid, patch = {}) {
-    const id = String(jid);
+    const id = scopedDataKey('group', jid);
     const existing = data.groups[id] || { createdAt: Date.now() };
     data.groups[id] = { ...existing, ...patch, updatedAt: Date.now() };
     scheduleSave();
@@ -472,7 +473,7 @@ const db = {
   },
 
   deleteGroup(jid) {
-    const id = String(jid);
+    const id = scopedDataKey('group', jid);
     if (!data.groups[id]) return false;
     delete data.groups[id];
     scheduleSave();
@@ -480,7 +481,14 @@ const db = {
   },
 
   listGroups() {
-    return data.groups;
+    const scope = currentScope();
+    if (!scope?.key) return data.groups;
+    const prefix = `jb:${scope.key}:group:`;
+    const result = {};
+    for (const [key, value] of Object.entries(data.groups || {})) {
+      if (key.startsWith(prefix)) result[key.slice(prefix.length)] = value;
+    }
+    return result;
   },
 
   // ---------- Donatur & sewa bot (akszyn) ----------
@@ -666,11 +674,11 @@ const db = {
 
   // ---------- Setelan bot (akszyn) ----------
   getSetting(key) {
-    return data.settings[String(key)] ?? null;
+    return data.settings[scopedDataKey('setting', key)] ?? null;
   },
 
   setSetting(key, value) {
-    const name = String(key);
+    const name = scopedDataKey('setting', key);
     if (value === null || value === undefined) delete data.settings[name];
     else data.settings[name] = value;
     scheduleSave();
